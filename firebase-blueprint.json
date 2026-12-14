@@ -1,0 +1,1403 @@
+{
+  "entities": {
+    "VocabularyMaster": {
+      "title": "VocabularyMaster",
+      "description": "Centralized, read-only vocabulary database for all supported languages.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "word": { "type": "string" },
+        "language": { "type": "string" },
+        "partOfSpeech": { "type": "string" },
+        "meaning": { "type": "string" },
+        "pronunciation": { "type": "string" },
+        "exampleSentence": { "type": "string" },
+        "exampleTranslation": { "type": "string" },
+        "level": { "type": "string" },
+        "topic": { "type": "string" },
+        "synonyms": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "word", "language", "meaning", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public and account profile of a registered NixTalk member.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address.",
+          "maxLength": 256
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the user.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "username": {
+          "type": "string",
+          "description": "Unique @username handle.",
+          "maxLength": 50
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Profile picture URL.",
+          "maxLength": 2048
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short bio or introduction.",
+          "maxLength": 500
+        },
+        "nativeLanguages": {
+          "type": "array",
+          "description": "List of native languages spoken by the user."
+        },
+        "learningLanguages": {
+          "type": "array",
+          "description": "List of languages currently being studied."
+        },
+        "proficiencyLevels": {
+          "type": "object",
+          "description": "Map of language name or code to CEFR proficiency level (e.g. A1, B2)."
+        },
+        "learningGoals": {
+          "type": "array",
+          "description": "User goals such as speaking fluency, travel, or exams."
+        },
+        "interests": {
+          "type": "array",
+          "description": "User topics and hobbies for conversation matching."
+        },
+        "hoursSpoken": {
+          "type": "number",
+          "description": "Accumulated hours speaking in voice rooms."
+        },
+        "streakDays": {
+          "type": "number",
+          "description": "Consecutive days of language practice."
+        },
+        "followersCount": {
+          "type": "number",
+          "description": "Total followers count."
+        },
+        "followingCount": {
+          "type": "number",
+          "description": "Total following count."
+        },
+        "totalActiveTimeMillis": {
+          "type": "number",
+          "description": "Aggregated active app and room time in milliseconds."
+        },
+        "isOnline": {
+          "type": "boolean",
+          "description": "Presence status."
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "description": "Timestamp of last active signal."
+        },
+        "onboardingCompleted": {
+          "type": "boolean",
+          "description": "Whether user finished the initial onboarding walkthrough."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server timestamp of last update."
+        },
+        "countryCode": {
+          "type": "string",
+          "description": "ISO 3166-1 alpha-2 country code (e.g. PK, US, GB).",
+          "maxLength": 10
+        },
+        "countryName": {
+          "type": "string",
+          "description": "Display name of the country.",
+          "maxLength": 80
+        },
+        "countryFlag": {
+          "type": "string",
+          "description": "Unicode flag emoji corresponding to the country.",
+          "maxLength": 10
+        },
+        "messagePrivacy": {
+          "type": "string",
+          "description": "Direct messaging, chat access, and 1:1 call privacy permission policy.",
+          "enum": ["mutual_followers", "following", "followers", "followers_only", "everyone", "nobody"]
+        },
+        "profileVisibility": {
+          "type": "string",
+          "description": "Profile discovery and visibility level.",
+          "enum": ["public", "partners", "private"]
+        },
+        "sendReadReceipts": {
+          "type": "boolean",
+          "description": "Whether to send read receipt status to message senders."
+        },
+        "showOnlineStatus": {
+          "type": "boolean",
+          "description": "Whether to display active presence status to others."
+        },
+        "groupDiscovery": {
+          "type": "object",
+          "description": "Privacy preferences controlling group member suggestions, follower discovery, and username search."
+        },
+        "fieldVisibility": {
+          "type": "object",
+          "description": "Per-field profile visibility map (everyone, followers, mutual_followers, only_me)."
+        },
+        "isLiveStreaming": {
+          "type": "boolean",
+          "description": "Whether the user is currently hosting an active live voice room."
+        },
+        "currentStreamRoomId": {
+          "type": "string",
+          "description": "Active voice room ID currently hosted by the user."
+        },
+        "preferredTranslationLanguage": {
+          "type": "string",
+          "description": "User's personal preferred language for AI translations (kept separate from learning target language).",
+          "maxLength": 80
+        },
+        "preferredTranslationLanguageCode": {
+          "type": "string",
+          "description": "Canonical ISO 639-1 code for preferredTranslationLanguage (e.g. en, ur, ar, es).",
+          "minLength": 2,
+          "maxLength": 16
+        },
+        "autoTranslateMessages": {
+          "type": "boolean",
+          "description": "Whether incoming chat and voice room messages are automatically translated into the user's preferred translation language."
+        },
+        "socialLinks": {
+          "type": "object",
+          "description": "User social profiles (e.g. YouTube, Instagram, TikTok).",
+          "properties": {
+            "youtube": {
+              "type": "object",
+              "properties": {
+                "handle": { "type": "string", "maxLength": 100 },
+                "url": { "type": "string", "maxLength": 500 }
+              }
+            },
+            "instagram": {
+              "type": "object",
+              "properties": {
+                "handle": { "type": "string", "maxLength": 100 },
+                "url": { "type": "string", "maxLength": 500 }
+              }
+            },
+            "tiktok": {
+              "type": "object",
+              "properties": {
+                "handle": { "type": "string", "maxLength": 100 },
+                "url": { "type": "string", "maxLength": 500 }
+              }
+            }
+          }
+        }
+      },
+      "required": ["uid", "displayName", "onboardingCompleted", "createdAt"]
+    },
+    "Follower": {
+      "title": "Follower",
+      "description": "Record of a user following another user.",
+      "type": "object",
+      "properties": {
+        "followerUid": { "type": "string" },
+        "followerName": { "type": "string" },
+        "followerAvatar": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["followerUid", "createdAt"]
+    },
+    "Following": {
+      "title": "Following",
+      "description": "Record of users that a user is following.",
+      "type": "object",
+      "properties": {
+        "targetUid": { "type": "string" },
+        "targetName": { "type": "string" },
+        "targetAvatar": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["targetUid", "createdAt"]
+    },
+    "UserBlock": {
+      "title": "UserBlock",
+      "description": "Blocked user relation for privacy and safety.",
+      "type": "object",
+      "properties": {
+        "blockedUid": { "type": "string" },
+        "blockedName": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["blockedUid", "createdAt"]
+    },
+    "UserStory": {
+      "title": "UserStory",
+      "description": "Short-lived text or photo story created by a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorAvatar": { "type": "string" },
+        "content": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "mediaType": { "type": "string" },
+        "backgroundColor": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "expiresAt": { "type": "string" }
+      },
+      "required": ["authorUid", "content", "createdAt", "expiresAt"]
+    },
+    "ActiveSession": {
+      "title": "ActiveSession",
+      "description": "Record of user activity session time.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "sessionType": { "type": "string" },
+        "startedAt": { "type": "string" },
+        "endedAt": { "type": "string" },
+        "durationMillis": { "type": "number" }
+      },
+      "required": ["userId", "sessionType", "startedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "One-on-one direct or group conversation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique conversation ID."
+        },
+        "isGroup": {
+          "type": "boolean",
+          "description": "Whether this is a multi-user group chat."
+        },
+        "name": {
+          "type": "string",
+          "description": "Group title or name."
+        },
+        "topic": {
+          "type": "string",
+          "description": "Group conversation topic."
+        },
+        "description": {
+          "type": "string",
+          "description": "Group purpose or description."
+        },
+        "targetLanguage": {
+          "type": "string",
+          "description": "Target practice language for the group."
+        },
+        "languageFlag": {
+          "type": "string",
+          "description": "Unicode flag emoji representing group language."
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Group avatar URL."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the primary group owner."
+        },
+        "roles": {
+          "type": "object",
+          "description": "Map of participant UID to group role (owner, admin, moderator, member)."
+        },
+        "permissions": {
+          "type": "object",
+          "description": "Granular group permissions (whoCanJoin, whoCanAddMembers, whoCanSendMessages, whoCanStartCalls, whoCanEditGroupInfo)."
+        },
+        "participantUids": {
+          "type": "array",
+          "description": "Array of user IDs allowed in this chat."
+        },
+        "participants": {
+          "type": "object",
+          "description": "Map of participant UID to cached profile details."
+        },
+        "adminUids": {
+          "type": "array",
+          "description": "List of group administrator user IDs."
+        },
+        "lastMessage": {
+          "type": "string",
+          "description": "Preview snippet of the latest message."
+        },
+        "lastMessageSenderId": {
+          "type": "string",
+          "description": "UID of the last message author."
+        },
+        "lastMessageSenderName": {
+          "type": "string",
+          "description": "Name of the last message author."
+        },
+        "lastMessageTime": {
+          "type": "string",
+          "description": "Server timestamp of the last message."
+        },
+        "unreadCounts": {
+          "type": "object",
+          "description": "Map of user UID to unread message count."
+        },
+        "retentionMode": {
+          "type": "string",
+          "description": "Saved history vs temporary TTL message expiration mode."
+        },
+        "retentionMinutes": {
+          "type": "number",
+          "description": "Message time-to-live in minutes when temporary messages are enabled."
+        },
+        "retentionPolicy": {
+          "type": "object",
+          "description": "Structured retention configuration map."
+        },
+        "retentionUpdatedBy": {
+          "type": "string",
+          "description": "UID of participant or admin who last toggled Disappearing Messages."
+        },
+        "retentionUpdatedAt": {
+          "type": "string",
+          "description": "Timestamp when Disappearing Messages setting was last changed."
+        },
+        "temporarySession": {
+          "type": "object",
+          "description": "Timed session metadata (id, status, startedAt, endsAt, durationMinutes)."
+        },
+        "activeInviteCode": {
+          "type": "string",
+          "description": "Active shareable group invite code if enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last updated timestamp."
+        }
+      },
+      "required": ["isGroup", "participantUids", "createdAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Individual message inside a conversation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique message ID."
+        },
+        "conversationId": {
+          "type": "string",
+          "description": "Parent conversation ID."
+        },
+        "senderId": {
+          "type": "string",
+          "description": "UID of author."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Display name of author."
+        },
+        "senderPhotoURL": {
+          "type": "string",
+          "description": "Avatar of author."
+        },
+        "content": {
+          "type": "string",
+          "description": "Text message content."
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "Server timestamp of send time."
+        },
+        "expiresAt": {
+          "type": "number",
+          "description": "Optional epoch ms expiration timestamp for temporary messages."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Optional active temporary session ID."
+        },
+        "messageType": {
+          "type": "string",
+          "description": "Discriminates regular user messages from centered system audit messages.",
+          "enum": ["user", "system"]
+        },
+        "systemEvent": {
+          "type": "object",
+          "description": "Structured system audit payload for Disappearing Messages state changes."
+        },
+        "status": {
+          "type": "string",
+          "description": "Delivery lifecycle status of the message.",
+          "enum": ["sent", "delivered", "read"]
+        },
+        "deliveredTo": {
+          "type": "array",
+          "description": "List of user UIDs who have received/delivered this message."
+        },
+        "deliveredAtMap": {
+          "type": "object",
+          "description": "Map of user UID to delivery server timestamp."
+        },
+        "readBy": {
+          "type": "array",
+          "description": "List of user UIDs who have viewed this message."
+        },
+        "readAtMap": {
+          "type": "object",
+          "description": "Map of user UID to read receipt server timestamp."
+        },
+        "attachment": {
+          "type": "object",
+          "description": "Optional media or file attachment metadata."
+        },
+        "replyTo": {
+          "type": "object",
+          "description": "Quoted message reference."
+        },
+        "isDeleted": {
+          "type": "boolean",
+          "description": "Soft-deletion marker."
+        },
+        "deletedBy": {
+          "type": "string",
+          "description": "UID of participant who deleted for everyone."
+        },
+        "deletedFor": {
+          "type": "array",
+          "description": "List of user UIDs who hid this message locally."
+        }
+      },
+      "required": ["conversationId", "senderId", "content", "timestamp"]
+    },
+    "VoiceRoom": {
+      "title": "VoiceRoom",
+      "description": "Real-time human voice room for language practice with stage moderation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "topic": { "type": "string" },
+        "language": { "type": "string" },
+        "languageFlag": { "type": "string" },
+        "purpose": { "type": "string" },
+        "category": { "type": "string" },
+        "interestTags": { "type": "array", "items": { "type": "string" } },
+        "level": { "type": "string" },
+        "hostUserId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostAvatar": { "type": "string" },
+        "status": { "type": "string" },
+        "isScheduled": { "type": "boolean" },
+        "scheduledStartTime": { "type": "string" },
+        "scheduledTimeZone": { "type": "string" },
+        "maxParticipants": { "type": "number" },
+        "participantsCount": { "type": "number" },
+        "speakerUids": { "type": "array", "items": { "type": "string" } },
+        "listenerUids": { "type": "array", "items": { "type": "string" } },
+        "handRaisedUids": { "type": "array", "items": { "type": "string" } },
+        "mutedSpeakerUids": { "type": "array", "items": { "type": "string" } },
+        "invitedListenerUids": { "type": "array", "items": { "type": "string" } },
+        "interestedUids": { "type": "array", "items": { "type": "string" } },
+        "requestToSpeakMap": { "type": "object" },
+        "participantsMeta": { "type": "object" },
+        "currentHostUid": { "type": "string" },
+        "coHostUids": { "type": "array", "items": { "type": "string" } },
+        "moderatorUids": { "type": "array", "items": { "type": "string" } },
+        "isHostless": { "type": "boolean" },
+        "isLocked": { "type": "boolean" },
+        "lastActivityAt": { "type": "string" },
+        "emptySince": { "type": "string" },
+        "hostDisconnectedAt": { "type": "string" },
+        "closedAt": { "type": "string" },
+        "cleanedAt": { "type": "string" },
+        "cleanupStatus": { "type": "string" },
+        "cleanupAttemptCount": { "type": "number" },
+        "cleanupRetryCount": { "type": "number" },
+        "lastCleanupAttempt": { "type": "string" },
+        "cleanupError": { "type": "string" },
+        "lastCleanupError": { "type": "string" },
+        "cleanupStats": { "type": "object" },
+        "lifecycleVersion": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["title", "language", "level", "hostUserId", "status", "createdAt"]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "Text message within a voice room chat.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique room message ID."
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Voice room ID."
+        },
+        "senderId": {
+          "type": "string",
+          "description": "UID of author."
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Display name of author."
+        },
+        "senderAvatar": {
+          "type": "string",
+          "description": "Avatar of author."
+        },
+        "content": {
+          "type": "string",
+          "description": "Text message content."
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "Server timestamp of send time."
+        },
+        "attachment": {
+          "type": "object",
+          "description": "Optional image or video attachment details."
+        }
+      },
+      "required": ["roomId", "senderId", "senderName", "content", "timestamp"]
+    },
+    "UserReport": {
+      "title": "UserReport",
+      "description": "Safety report filed against a user in a voice room or chat.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Report ID."
+        },
+        "reporterId": {
+          "type": "string",
+          "description": "UID of reporter."
+        },
+        "reportedUserId": {
+          "type": "string",
+          "description": "UID of reported user."
+        },
+        "reportedUserName": {
+          "type": "string",
+          "description": "Name of reported user."
+        },
+        "roomId": {
+          "type": "string",
+          "description": "ID of room where incident took place."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason category."
+        },
+        "details": {
+          "type": "string",
+          "description": "Details explanation."
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "Creation timestamp."
+        }
+      },
+      "required": ["reporterId", "reportedUserId", "reason", "timestamp"]
+    },
+    "RoomPresence": {
+      "title": "RoomPresence",
+      "description": "Real-time presence record for a participant in a voice room.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "roomId": { "type": "string" },
+        "lastHeartbeatAt": { "type": "string" },
+        "role": { "type": "string", "enum": ["host", "speaker", "listener"] },
+        "isOnline": { "type": "boolean" },
+        "userAgent": { "type": "string" }
+      },
+      "required": ["uid", "roomId", "lastHeartbeatAt", "role", "isOnline"]
+    },
+    "UserVocabulary": {
+      "title": "UserVocabulary",
+      "description": "Personal persistent saved word or phrase for language learning and review.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Vocabulary ID."
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of user owner."
+        },
+        "wordOrPhrase": {
+          "type": "string",
+          "description": "The target language word or idiom."
+        },
+        "meaning": {
+          "type": "string",
+          "description": "User-verified definition or translation in native language."
+        },
+        "language": {
+          "type": "string",
+          "description": "Target language name or code."
+        },
+        "level": {
+          "type": "string",
+          "description": "CEFR proficiency level (e.g. A1, B1, C2) when available."
+        },
+        "context": {
+          "type": "string",
+          "description": "Learning topic or conversation context where this item was introduced."
+        },
+        "exampleSentence": {
+          "type": "string",
+          "description": "Sample sentence using the vocabulary."
+        },
+        "personalNote": {
+          "type": "string",
+          "description": "Optional notes or mnemonics."
+        },
+        "source": {
+          "type": "string",
+          "description": "Source: 'ai_coach', 'message_save', or 'manual'."
+        },
+        "status": {
+          "type": "string",
+          "description": "Learning status: 'learning', 'reviewed', or 'mastered'."
+        },
+        "reviewCount": {
+          "type": "number",
+          "description": "Number of times reviewed."
+        },
+        "intervalDays": {
+          "type": "number",
+          "description": "Spaced-repetition interval in days."
+        },
+        "easeFactor": {
+          "type": "number",
+          "description": "Spaced repetition ease multiplier."
+        },
+        "nextReviewAt": {
+          "type": "string",
+          "description": "Scheduled next review timestamp."
+        },
+        "lastReviewedAt": {
+          "type": "string",
+          "description": "Timestamp of previous review."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last update timestamp."
+        }
+      },
+      "required": ["userId", "wordOrPhrase", "meaning", "language", "createdAt"]
+    },
+    "QuizResult": {
+      "title": "QuizResult",
+      "description": "Recorded review quiz score and outcome.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Result ID."
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of learner."
+        },
+        "quizType": {
+          "type": "string",
+          "description": "Activity format: 'flashcards', 'multiple_choice', 'phrase_completion'."
+        },
+        "language": {
+          "type": "string",
+          "description": "Language reviewed."
+        },
+        "totalQuestions": {
+          "type": "number",
+          "description": "Total words or items quizzed."
+        },
+        "correctCount": {
+          "type": "number",
+          "description": "Number of correct answers."
+        },
+        "scorePercentage": {
+          "type": "number",
+          "description": "Accuracy percentage."
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "Completion timestamp."
+        }
+      },
+      "required": ["userId", "quizType", "totalQuestions", "correctCount", "timestamp"]
+    },
+    "LearningSession": {
+      "title": "LearningSession",
+      "description": "Completed AI language coaching or practice session record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Session ID."
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of learner."
+        },
+        "language": {
+          "type": "string",
+          "description": "Practice language."
+        },
+        "level": {
+          "type": "string",
+          "description": "Target level."
+        },
+        "topic": {
+          "type": "string",
+          "description": "Topic discussed."
+        },
+        "messageCount": {
+          "type": "number",
+          "description": "Total user messages exchanged."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Session recap or key takeaways."
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "Completion timestamp."
+        }
+      },
+      "required": ["userId", "language", "level", "topic", "timestamp"]
+    },
+    "CoachConversation": {
+      "title": "CoachConversation",
+      "description": "Persistent AI Coach conversation session thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "targetLanguage": { "type": "string" },
+        "level": { "type": "string" },
+        "topic": { "type": "string" },
+        "lastMessage": { "type": "string" },
+        "messageCount": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "targetLanguage", "level"]
+    },
+    "CoachMessage": {
+      "title": "CoachMessage",
+      "description": "Individual message inside persistent AI Coach conversation thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "model"] },
+        "content": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "correction": { "type": "string" },
+        "grammarTip": { "type": "string" }
+      },
+      "required": ["id", "role", "content"]
+    },
+    "CoachMemory": {
+      "title": "CoachMemory",
+      "description": "Personalized per-user AI companion memory profile containing goals, preferences, studied topics, answered facts, and learning history.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "personality": { "type": "string", "enum": ["enthusiastic", "calm", "playful"] },
+        "coachPersonality": { "type": "string", "enum": ["enthusiastic", "calm", "playful"] },
+        "correctionStyle": { "type": "string", "enum": ["gentle", "detailed", "conversational"] },
+        "preferredStyle": { "type": "string", "enum": ["concise", "balanced", "encouraging", "detailed"] },
+        "currentLevel": { "type": "string" },
+        "knownMistakes": { "type": "array" },
+        "frequentMistakes": { "type": "array" },
+        "masteredTopics": { "type": "array" },
+        "studiedTopics": { "type": "array" },
+        "recentSubjects": { "type": "array" },
+        "learningGoals": { "type": "array" },
+        "approvedPreferences": { "type": "array" },
+        "answeredFacts": { "type": "array" },
+        "progressSummary": { "type": "string" },
+        "conversationSummaries": { "type": "object" }
+      }
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Structured learning course based on CEFR levels.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "level": { "type": "string" },
+        "language": { "type": "string" },
+        "topics": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["id", "title", "level", "language"]
+    },
+    "Lesson": {
+      "title": "Lesson",
+      "description": "Content for a specific lesson within a course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "courseId": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "array", "items": { "type": "object" } },
+        "exercises": { "type": "array", "items": { "type": "object" } }
+      },
+      "required": ["id", "courseId", "title"]
+    },
+    "CourseProgress": {
+      "title": "CourseProgress",
+      "description": "User progress through a structured course, English Learning Academy module, skill track, or 30-day programme day.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "courseId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "moduleId": { "type": "string" },
+        "skillArea": { "type": "string" },
+        "level": { "type": "string" },
+        "trackType": { "type": "string" },
+        "targetLanguageCode": { "type": "string" },
+        "nativeLanguageCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["not_started", "in_progress", "completed"] },
+        "score": { "type": "number" },
+        "lastAccessedAt": { "type": "string" },
+        "completedAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "courseId", "lessonId", "status"]
+    },
+    "TestAttempt": {
+      "title": "TestAttempt",
+      "description": "Recorded test results.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "score": { "type": "number" },
+        "completedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "lessonId", "score", "completedAt"]
+    },
+    "TutorSession": {
+      "title": "TutorSession",
+      "description": "Scenario-based tutoring session (e.g. Job Interview, Restaurant).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "scenarioId": { "type": "string" },
+        "scenarioTitle": { "type": "string" },
+        "targetLanguage": { "type": "string" },
+        "level": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "completed"] },
+        "feedback": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "userId", "scenarioId", "targetLanguage", "status"]
+    },
+    "WritingEvaluation": {
+      "title": "WritingEvaluation",
+      "description": "AI feedback on user's written paragraphs or essays.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "originalText": { "type": "string" },
+        "correctedText": { "type": "string" },
+        "score": { "type": "number" },
+        "feedback": { "type": "string" },
+        "grammaticalErrors": { "type": "array" },
+        "vocabularySuggestions": { "type": "array" },
+        "targetLanguage": { "type": "string" },
+        "timestamp": { "type": "string" }
+      },
+      "required": ["userId", "originalText", "targetLanguage", "timestamp"]
+    },
+    "LearnerAnalytics": {
+      "title": "LearnerAnalytics",
+      "description": "Aggregated data on user's learning progress and weak areas.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "targetLanguage": { "type": "string" },
+        "weakGrammarTopics": { "type": "array" },
+        "weakVocabulary": { "type": "array" },
+        "masteryScore": { "type": "number" },
+        "totalPracticeTime": { "type": "number" },
+        "lastUpdated": { "type": "string" }
+      },
+      "required": ["userId", "targetLanguage", "lastUpdated"]
+    },
+    "DailyPlan": {
+      "title": "DailyPlan",
+      "description": "Personalized daily learning plan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "targetLanguage": { "type": "string" },
+        "date": { "type": "string" },
+        "activities": { "type": "array", "items": { "type": "object" } },
+        "isCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["userId", "targetLanguage", "date", "activities"]
+    },
+    "PronunciationAssessment": {
+      "title": "PronunciationAssessment",
+      "description": "AI feedback on user pronunciation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "transcript": { "type": "string" },
+        "expectedText": { "type": "string" },
+        "pronunciationScore": { "type": "number" },
+        "clarityScore": { "type": "number" },
+        "fluencyScore": { "type": "number" },
+        "accuracyScore": { "type": "number" },
+        "identifiedIssues": { "type": "array", "items": { "type": "string" } },
+        "improvementSuggestions": { "type": "array", "items": { "type": "string" } },
+        "localizedExplanation": { "type": "string" },
+        "confidence": { "type": "number" },
+        "timestamp": { "type": "string" }
+      },
+      "required": ["userId", "transcript", "expectedText", "timestamp"]
+    },
+    "Call": {
+      "title": "Call",
+      "description": "1:1 real-time voice and video call signaling document.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "callerUid": { "type": "string" },
+        "callerName": { "type": "string" },
+        "callerAvatar": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "recipientAvatar": { "type": "string" },
+        "status": { "type": "string", "enum": ["incoming", "accepted", "declined", "ended", "missed"] },
+        "type": { "type": "string", "enum": ["audio", "video"] },
+        "roomId": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "startedAt": { "type": "string" },
+        "endedAt": { "type": "string" }
+      },
+      "required": ["callerUid", "recipientUid", "status", "type", "roomId"]
+    },
+    "UserPrivacySettings": {
+      "title": "UserPrivacySettings",
+      "description": "Mirrored user privacy preferences subcollection document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "messagePrivacy": {
+          "type": "string",
+          "enum": ["mutual_followers", "following", "followers", "followers_only", "everyone", "nobody"]
+        },
+        "profileVisibility": {
+          "type": "string",
+          "enum": ["public", "partners", "private"]
+        },
+        "sendReadReceipts": { "type": "boolean" },
+        "showOnlineStatus": { "type": "boolean" },
+        "groupDiscovery": { "type": "object" },
+        "fieldVisibility": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid"]
+    },
+    "ConversationInvitation": {
+      "title": "ConversationInvitation",
+      "description": "Structured private conversation invitation between two learners.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "pairId": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "participantUids": { "type": "array", "description": "Bounded two-UID pair array." },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderAvatar": { "type": "string", "maxLength": 2048 },
+        "recipientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "recipientAvatar": { "type": "string", "maxLength": 2048 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined", "cancelled", "expired", "revoked"]
+        },
+        "conversationId": { "type": "string", "maxLength": 260 },
+        "expiresAt": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "respondedAt": { "type": "string" },
+        "revokedAt": { "type": "string" },
+        "revokedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["pairId", "senderId", "recipientId", "message", "status", "expiresAt"]
+    },
+    "ConversationPermission": {
+      "title": "ConversationPermission",
+      "description": "Pair-scoped private conversation & call authorization granted by invitation acceptance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "userA": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userB": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantUids": { "type": "array", "description": "Bounded two-UID pair array." },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grantedTo": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "invitationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "revokedAt": { "type": "string" },
+        "revokedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["userA", "userB", "grantedBy", "grantedTo", "invitationId", "status"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Persistent per-user in-app notification record without exposing private chat content.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "senderAvatar": { "type": "string", "maxLength": 2048 },
+        "type": {
+          "type": "string",
+          "enum": [
+            "conversation_invitation",
+            "invitation_accepted",
+            "invitation_declined",
+            "invitation_cancelled",
+            "permission_revoked",
+            "private_message",
+            "group_invitation",
+            "group_join_request",
+            "group_update",
+            "disappearing_messages",
+            "session_ended"
+          ]
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "body": { "type": "string", "maxLength": 360 },
+        "invitationId": { "type": "string", "maxLength": 128 },
+        "conversationId": { "type": "string", "maxLength": 260 },
+        "read": { "type": "boolean" },
+        "dedupeKey": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "readAt": { "type": "string" }
+      },
+      "required": ["recipientId", "senderId", "type", "title", "read"]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Shareable, expiring, revocable, usage-limited invite code for joining a group conversation.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "groupName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string" },
+        "expiresAt": { "type": "number" },
+        "maxUses": { "type": "number" },
+        "usesCount": { "type": "number" },
+        "revoked": { "type": "boolean" }
+      },
+      "required": ["code", "groupId", "createdBy", "usesCount", "revoked"]
+    },
+    "GroupJoinRequest": {
+      "title": "GroupJoinRequest",
+      "description": "Pending or reviewed join approval request submitted for a group conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 80 },
+        "userAvatar": { "type": "string", "maxLength": 2048 },
+        "status": { "type": "string", "enum": ["pending", "approved", "declined"] },
+        "viaCode": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string" },
+        "reviewedAt": { "type": "string" },
+        "reviewedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "groupId", "userId", "status"]
+    },
+    "UserProfilePhoto": {
+      "title": "UserProfilePhoto",
+      "description": "Owner-managed profile photo image payload stored in Firestore when external object storage is unavailable.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/jpg", "image/png", "image/webp"] },
+        "dataBase64": { "type": "string", "minLength": 1, "maxLength": 750000 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "mimeType", "dataBase64"]
+    },
+    "DailyActivity": {
+      "title": "DailyActivity",
+      "description": "Server-verified daily active practice time accumulator used to authorize daily rewards.",
+      "type": "object",
+      "properties": {
+        "dayId": { "type": "string" },
+        "userId": { "type": "string" },
+        "activeMillis": { "type": "number" },
+        "lastHeartbeatAtMs": { "type": "number" },
+        "activeSessionId": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["dayId", "userId", "activeMillis", "lastHeartbeatAtMs"]
+    },
+    "DailyClaim": {
+      "title": "DailyClaim",
+      "description": "Server-only idempotency marker for daily activity Diamond rewards.",
+      "type": "object",
+      "properties": {
+        "claimedAt": { "type": "string" },
+        "verifiedActiveMillis": { "type": "number" }
+      },
+      "required": ["claimedAt"]
+    },
+    "FollowerReward": {
+      "title": "FollowerReward",
+      "description": "Server-only idempotency marker for unique follower Diamond bonuses.",
+      "type": "object",
+      "properties": {
+        "followerUid": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["followerUid", "createdAt"]
+    },
+    "DiamondTransaction": {
+      "title": "DiamondTransaction",
+      "description": "Server-only immutable Diamond ledger transaction record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "amount": { "type": "number" },
+        "type": { "type": "string", "enum": ["daily_activity", "follower_reward", "competition_reward", "spent"] },
+        "description": { "type": "string" },
+        "timestamp": { "type": "string" }
+      },
+      "required": ["id", "userId", "amount", "type", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profiles collection indexed by user authentication UID."
+    },
+    "/users/{userId}/followers/{followerId}": {
+      "schema": "Follower",
+      "description": "Subcollection of followers for a user."
+    },
+    "/users/{userId}/following/{targetUserId}": {
+      "schema": "Following",
+      "description": "Subcollection of users being followed by a user."
+    },
+    "/users/{userId}/blocks/{blockedUid}": {
+      "schema": "UserBlock",
+      "description": "Subcollection of users blocked by a user."
+    },
+    "/users/{userId}/activeSessions/{sessionId}": {
+      "schema": "ActiveSession",
+      "description": "Subcollection of activity sessions for time analytics."
+    },
+    "/stories/{storyId}": {
+      "schema": "UserStory",
+      "description": "Collection of short-lived user stories."
+    },
+    "/users/{userId}/vocabulary_wishlist/{vocabId}": {
+      "schema": "UserVocabulary",
+      "description": "User's personal saved vocabulary bank with spaced-repetition metrics."
+    },
+    "/vocabulary_master/{vocabId}": {
+      "schema": "VocabularyMaster",
+      "description": "Centralized, read-only vocabulary database."
+    },
+    "/users/{userId}/quizResults/{resultId}": {
+      "schema": "QuizResult",
+      "description": "Quiz attempts and accuracy history."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": "LearningSession",
+      "description": "Completed AI practice sessions."
+    },
+    "/users/{userId}/coachConversations/{conversationId}": {
+      "schema": "CoachConversation",
+      "description": "User's persistent AI Coach conversations."
+    },
+    "/users/{userId}/coachConversations/{conversationId}/messages/{messageId}": {
+      "schema": "CoachMessage",
+      "description": "Messages within a persistent AI Coach conversation."
+    },
+    "/users/{userId}/coachMemory/{memoryId}": {
+      "schema": "CoachMemory",
+      "description": "Personalized AI Coach memory and preferences."
+    },
+    "/conversations/{conversationId}": {
+      "schema": "Conversation",
+      "description": "Direct and group conversations collection."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": "Message",
+      "description": "Messages subcollection per conversation."
+    },
+    "/rooms/{roomId}": {
+      "schema": "VoiceRoom",
+      "description": "Active and past live voice rooms."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": "RoomMessage",
+      "description": "In-room text chat subcollection."
+    },
+    "/rooms/{roomId}/presence/{userId}": {
+      "schema": "RoomPresence",
+      "description": "Real-time participant presence and heartbeats."
+    },
+    "/reports/{reportId}": {
+      "schema": "UserReport",
+      "description": "Safety moderation reports."
+    },
+    "/courses/{courseId}": {
+      "schema": "Course",
+      "description": "Available language learning courses."
+    },
+    "/courses/{courseId}/lessons/{lessonId}": {
+      "schema": "Lesson",
+      "description": "Course lesson content."
+    },
+    "/users/{userId}/courseProgress/{progressId}": {
+      "schema": "CourseProgress",
+      "description": "User progress per lesson."
+    },
+    "/users/{userId}/testAttempts/{attemptId}": {
+      "schema": "TestAttempt",
+      "description": "User test attempts and scores."
+    },
+    "/users/{userId}/tutorSessions/{sessionId}": {
+      "schema": "TutorSession",
+      "description": "Scenario-based tutoring sessions."
+    },
+    "/users/{userId}/writingEvaluations/{evaluationId}": {
+      "schema": "WritingEvaluation",
+      "description": "AI feedback on user's written paragraphs or essays."
+    },
+    "/users/{userId}/learnerAnalytics/{analyticsId}": {
+      "schema": "LearnerAnalytics",
+      "description": "Learner weakness and progress analytics."
+    },
+    "/users/{userId}/dailyPlans/{planId}": {
+      "schema": "DailyPlan",
+      "description": "User's personalized daily learning plan."
+    },
+    "/users/{userId}/pronunciationAssessments/{assessmentId}": {
+      "schema": "PronunciationAssessment",
+      "description": "User's pronunciation assessment history."
+    },
+    "/users/{userId}/roomInvitations/{invitationId}": {
+      "schema": "RoomInvitation",
+      "description": "User's pending and historical room and handshake invitations."
+    },
+    "/users/{userId}/pushTokens/{tokenId}": {
+      "schema": "PushToken",
+      "description": "User's registered push notification tokens."
+    },
+    "/calls/{callId}": {
+      "schema": "Call",
+      "description": "1:1 voice and video call signaling records between users."
+    },
+    "/users/{userId}/privacy/{settingId}": {
+      "schema": "UserPrivacySettings",
+      "description": "Owner-managed privacy preferences mirror under the user profile."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": "AppNotification",
+      "description": "Persistent user notifications for invitations, approvals, revocations, and alerts."
+    },
+    "/conversationInvitations/{invitationId}": {
+      "schema": "ConversationInvitation",
+      "description": "Private conversation invitation requests between two learners."
+    },
+    "/conversationPermissions/{pairId}": {
+      "schema": "ConversationPermission",
+      "description": "Pair-scoped private conversation and calling permission records."
+    },
+    "/groupInvites/{code}": {
+      "schema": "GroupInvite",
+      "description": "Expiring, revocable, usage-limited shareable invite codes and QR targets for groups."
+    },
+    "/conversations/{conversationId}/joinRequests/{requestId}": {
+      "schema": "GroupJoinRequest",
+      "description": "Group join approval requests awaiting owner/admin review."
+    },
+    "/profilePhotos/{userId}": {
+      "schema": "UserProfilePhoto",
+      "description": "Owner-managed profile photo image payloads served cleanly via /api/profile-photo/:uid."
+    },
+    "/users/{userId}/dailyActivity/{dayId}": {
+      "schema": "DailyActivity",
+      "description": "Server-verified daily active practice accumulator."
+    },
+    "/users/{userId}/dailyClaims/{dayId}": {
+      "schema": "DailyClaim",
+      "description": "Server-only idempotent daily reward claim markers."
+    },
+    "/users/{userId}/followerRewards/{rewardKey}": {
+      "schema": "FollowerReward",
+      "description": "Server-only idempotent follower bonus markers."
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": "DiamondTransaction",
+      "description": "Server-only Diamond transaction ledger (owner read-only)."
+    }
+  }
+}

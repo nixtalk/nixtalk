@@ -1,0 +1,12 @@
+{
+  "name": "NixTalk",
+  "description": "Connect. Speak. Learn. Premium social communication platform where people can chat, discover communities, join language-learning voice rooms, and improve speaking skills.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "display-capture"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,112 @@
+import {
+  doc,
+  setDoc,
+  updateDoc,
+  serverTimestamp,
+} from 'firebase/firestore';
+import { db } from './firebase';
+import { sendActivityHeartbeat } from './rewardService';
+
+export interface ActiveSession {
+  id: string;
+  userId: string;
+  sessionType: 'voice_room' | 'app';
+  startedAt: any;
+  endedAt?: any;
+  durationMillis?: number;
+}
+
+let activeSessionId: string | null = null;
+let activeSessionType: 'voice_room' | 'app' = 'app';
+let sessionStartTime: number = 0;
+let heartbeatInterval: any = null;
+
+export async function startActiveSession(
+  userId: string,
+  sessionType: 'voice_room' | 'app' = 'app'
+): Promise<string | null> {
+  if (!userId) return null;
+
+  // End existing session if any
+  if (activeSessionId) {
+    await stopActiveSession(userId);
+  }
+
+  const sessionId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  activeSessionId = sessionId;
+  activeSessionType = sessionType;
+  sessionStartTime = Date.now();
+
+  const sessionRef = doc(db, 'users', userId, 'activeSessions', sessionId);
+  const userRef = doc(db, 'users', userId);
+
+  try {
+    await setDoc(sessionRef, {
+      id: sessionId,
+      userId,
+      sessionType,
+      startedAt: serverTimestamp(),
+    });
+
+    await updateDoc(userRef, {
+      isOnline: true,
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+
+    await sendActivityHeartbeat('start', sessionId, sessionType);
+
+    // Periodic server-clocked heartbeat every 45s while session is active
+    if (heartbeatInterval) clearInterval(heartbeatInterval);
+    heartbeatInterval = setInterval(async () => {
+      if (activeSessionId && userId) {
+        await sendActivityHeartbeat('heartbeat', activeSessionId, activeSessionType);
+      }
+    }, 45000);
+
+    return sessionId;
+  } catch (err) {
+    console.warn('Failed to start active session:', err);
+    return null;
+  }
+}
+
+export async function stopActiveSession(userId: string): Promise<void> {
+  if (!activeSessionId || !userId) return;
+
+  const sessionId = activeSessionId;
+  const sessionType = activeSessionType;
+  activeSessionId = null;
+
+  if (heartbeatInterval) {
+    clearInterval(heartbeatInterval);
+    heartbeatInterval = null;
+  }
+
+  const elapsed = Math.max(0, Date.now() - sessionStartTime);
+  const sessionRef = doc(db, 'users', userId, 'activeSessions', sessionId);
+
+  try {
+    await updateDoc(sessionRef, {
+      endedAt: serverTimestamp(),
+      durationMillis: elapsed,
+    }).catch(() => {});
+
+    await sendActivityHeartbeat('stop', sessionId, sessionType);
+  } catch (err) {
+    console.warn('Failed to stop active session:', err);
+  }
+}
+
+export function formatActiveTime(totalMillis?: number): string {
+  if (!totalMillis || totalMillis <= 0) return 'Just started';
+
+  const totalMinutes = Math.floor(totalMillis / (1000 * 60));
+  if (totalMinutes < 1) return '< 1 min active';
+  if (totalMinutes < 60) return `${totalMinutes} min${totalMinutes > 1 ? 's' : ''} active`;
+
+  const hours = Math.floor(totalMinutes / 60);
+  const remainingMins = totalMinutes % 60;
+  if (remainingMins === 0) return `${hours} hr${hours > 1 ? 's' : ''} active`;
+  return `${hours}h ${remainingMins}m active`;
+}

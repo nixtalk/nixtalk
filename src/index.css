@@ -1,0 +1,185 @@
+@import "tailwindcss";
+@import "react-easy-crop/react-easy-crop.css";
+
+@variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-nixtalk-purple: #7655F6;
+  --color-nixtalk-purple-hover: #6240E8;
+  --color-nixtalk-purple-light: #F5F3FF;
+  --color-nixtalk-ink: #25213D;
+  --color-nixtalk-blue: #3878F6;
+  --color-nixtalk-blue-hover: #2668e8;
+  --color-nixtalk-dark: #100D2B;
+  --color-nixtalk-dark-card: #18143F;
+  --color-nixtalk-dark-border: #2B2363;
+  --color-nixtalk-dark-hover: #221B54;
+  --color-nixtalk-light: #F8FAFC;
+  --color-nixtalk-light-card: #FFFFFF;
+  --color-nixtalk-light-border: #E2E8F0;
+  --color-nixtalk-green: #24C58A;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+    color: #25213D;
+  }
+
+  .dark html,
+  .dark body,
+  .dark #root {
+    color: #f8fafc;
+  }
+
+  button,
+  a,
+  select,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+}
+
+/* Custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(121, 88, 245, 0.2);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(121, 88, 245, 0.4);
+}
+
+/* Hide scrollbars cleanly for horizontal touch carousels/tabs */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Smooth momentum scrolling for scrollable containers */
+.scroll-touch {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+/* Safe area insets for mobile */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@keyframes bell-ring {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  8% {
+    transform: rotate(16deg);
+  }
+  16% {
+    transform: rotate(-14deg);
+  }
+  24% {
+    transform: rotate(12deg);
+  }
+  32% {
+    transform: rotate(-10deg);
+  }
+  40% {
+    transform: rotate(7deg);
+  }
+  48% {
+    transform: rotate(-4deg);
+  }
+  56% {
+    transform: rotate(0deg);
+  }
+}
+
+.animate-bell-ring {
+  transform-origin: top center;
+  animation: bell-ring 2.2s ease-in-out infinite;
+}
+
+@keyframes learning-hero-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes learning-float-gentle {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.learning-hero-enter {
+  animation: learning-hero-enter 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.learning-float-gentle {
+  animation: learning-float-gentle 6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .learning-hero-enter,
+  .learning-float-gentle {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+html[data-text-size="large"] {
+  font-size: 17px;
+}
+
+html[data-text-size="xl"] {
+  font-size: 18px;
+}
+
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}

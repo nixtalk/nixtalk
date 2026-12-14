@@ -1,0 +1,220 @@
+import {
+  doc,
+  getDoc,
+  updateDoc,
+  serverTimestamp,
+  collection,
+  addDoc,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  ProfileFieldVisibilityLevel,
+  ProfileFieldVisibilitySettings,
+  ProfileVisibility,
+  UserProfile,
+} from '../types';
+
+export const DEFAULT_FIELD_VISIBILITY: Required<ProfileFieldVisibilitySettings> = {
+  bio: 'everyone',
+  nativeLanguage: 'everyone',
+  learningLanguage: 'everyone',
+  country: 'everyone',
+  followers: 'everyone',
+  following: 'everyone',
+  onlineStatus: 'everyone',
+  learningStreak: 'everyone',
+  practiceTime: 'everyone',
+  streamingStatus: 'everyone',
+  pastStreams: 'everyone',
+  lifetimeStats: 'everyone',
+};
+
+export interface ProfileViewerRelation {
+  viewerUid?: string | null;
+  isSelf?: boolean;
+  isFollower?: boolean;
+  isMutual?: boolean;
+  isBlocked?: boolean;
+}
+
+export function normalizeFieldVisibility(
+  raw?: Partial<ProfileFieldVisibilitySettings> | null
+): Required<ProfileFieldVisibilitySettings> {
+  const valid = new Set<ProfileFieldVisibilityLevel>([
+    'everyone',
+    'followers',
+    'mutual_followers',
+    'only_me',
+  ]);
+  const pick = (val: any, fallback: ProfileFieldVisibilityLevel): ProfileFieldVisibilityLevel =>
+    valid.has(val) ? val : fallback;
+
+  return {
+    bio: pick(raw?.bio, DEFAULT_FIELD_VISIBILITY.bio),
+    nativeLanguage: pick(raw?.nativeLanguage, DEFAULT_FIELD_VISIBILITY.nativeLanguage),
+    learningLanguage: pick(raw?.learningLanguage, DEFAULT_FIELD_VISIBILITY.learningLanguage),
+    country: pick(raw?.country, DEFAULT_FIELD_VISIBILITY.country),
+    followers: pick(raw?.followers, DEFAULT_FIELD_VISIBILITY.followers),
+    following: pick(raw?.following, DEFAULT_FIELD_VISIBILITY.following),
+    onlineStatus: pick(raw?.onlineStatus, DEFAULT_FIELD_VISIBILITY.onlineStatus),
+    learningStreak: pick(raw?.learningStreak, DEFAULT_FIELD_VISIBILITY.learningStreak),
+    practiceTime: pick(raw?.practiceTime, DEFAULT_FIELD_VISIBILITY.practiceTime),
+    streamingStatus: pick(raw?.streamingStatus, DEFAULT_FIELD_VISIBILITY.streamingStatus),
+    pastStreams: pick(raw?.pastStreams, DEFAULT_FIELD_VISIBILITY.pastStreams),
+    lifetimeStats: pick(raw?.lifetimeStats, DEFAULT_FIELD_VISIBILITY.lifetimeStats),
+  };
+}
+
+/**
+ * Evaluates whether a viewer is authorized to inspect a specific profile field.
+ */
+export function canViewProfileField(
+  field: keyof ProfileFieldVisibilitySettings,
+  fieldVisibility: Partial<ProfileFieldVisibilitySettings> | null | undefined,
+  relation: ProfileViewerRelation,
+  globalVisibility?: ProfileVisibility | string | null
+): boolean {
+  if (relation.isBlocked) return false;
+  if (relation.isSelf) return true;
+  if (globalVisibility === 'private') return false;
+
+  const normalized = normalizeFieldVisibility(fieldVisibility);
+  const level = normalized[field];
+
+  if (level === 'only_me') return false;
+  if (level === 'mutual_followers') return Boolean(relation.isMutual);
+  if (level === 'followers') return Boolean(relation.isFollower || relation.isMutual);
+
+  // 'everyone' respects account-wide 'partners' visibility policy
+  if (globalVisibility === 'partners') {
+    return Boolean(relation.isFollower || relation.isMutual);
+  }
+  return true;
+}
+
+/**
+ * Removes sensitive private PII fields (such as raw account email) when sharing a profile with another user.
+ */
+export function stripProfilePII<T extends Partial<UserProfile>>(profile: T, isSelf: boolean = false): T {
+  if (!profile || isSelf) return profile;
+  const sanitized = { ...profile };
+  delete sanitized.email;
+  return sanitized;
+}
+
+/**
+ * Returns a privacy-safe copy of `profile` and a visibility boolean map for every granular profile field.
+ * Restricted fields are scrubbed from the returned object so UI never exposes hidden data.
+ */
+export function filterProfileByFieldVisibility(
+  profile: UserProfile,
+  relation: ProfileViewerRelation
+): {
+  profile: UserProfile;
+  visibleFields: Record<keyof ProfileFieldVisibilitySettings, boolean>;
+} {
+  const isSelf = Boolean(relation.isSelf || (relation.viewerUid && relation.viewerUid === profile.uid));
+  const effRelation: ProfileViewerRelation = { ...relation, isSelf };
+  const fv = profile.fieldVisibility;
+  const gv = profile.profileVisibility;
+
+  const visibleFields: Record<keyof ProfileFieldVisibilitySettings, boolean> = {
+    bio: canViewProfileField('bio', fv, effRelation, gv),
+    nativeLanguage: canViewProfileField('nativeLanguage', fv, effRelation, gv),
+    learningLanguage: canViewProfileField('learningLanguage', fv, effRelation, gv),
+    country: canViewProfileField('country', fv, effRelation, gv),
+    followers: canViewProfileField('followers', fv, effRelation, gv),
+    following: canViewProfileField('following', fv, effRelation, gv),
+    onlineStatus:
+      (isSelf || profile.showOnlineStatus !== false) &&
+      canViewProfileField('onlineStatus', fv, effRelation, gv),
+    learningStreak: canViewProfileField('learningStreak', fv, effRelation, gv),
+    practiceTime: canViewProfileField('practiceTime', fv, effRelation, gv),
+    streamingStatus: canViewProfileField('streamingStatus', fv, effRelation, gv),
+    pastStreams: canViewProfileField('pastStreams', fv, effRelation, gv),
+    lifetimeStats: canViewProfileField('lifetimeStats', fv, effRelation, gv),
+  };
+
+  const base = stripProfilePII(profile, isSelf);
+  const filtered: UserProfile = {
+    ...base,
+    bio: visibleFields.bio ? base.bio : '',
+    nativeLanguages: visibleFields.nativeLanguage ? (base.nativeLanguages || []) : [],
+    learningLanguages: visibleFields.learningLanguage ? (base.learningLanguages || []) : [],
+    proficiencyLevels: visibleFields.learningLanguage ? (base.proficiencyLevels || {}) : {},
+    countryCode: visibleFields.country ? base.countryCode : undefined,
+    countryName: visibleFields.country ? base.countryName : undefined,
+    countryFlag: visibleFields.country ? base.countryFlag : undefined,
+    followersCount: visibleFields.followers ? base.followersCount : undefined,
+    followingCount: visibleFields.following ? base.followingCount : undefined,
+    isOnline: visibleFields.onlineStatus ? base.isOnline : false,
+    streakDays: visibleFields.learningStreak ? (base.streakDays ?? 0) : 0,
+    hoursSpoken: visibleFields.practiceTime ? (base.hoursSpoken ?? 0) : 0,
+    totalActiveTimeMillis: visibleFields.practiceTime ? (base.totalActiveTimeMillis ?? 0) : 0,
+    isLiveStreaming: visibleFields.streamingStatus ? base.isLiveStreaming : false,
+    currentStreamRoomId: visibleFields.streamingStatus ? base.currentStreamRoomId : undefined,
+  };
+
+  if (!isSelf && gv === 'private') {
+    filtered.socialLinks = undefined;
+    filtered.interests = [];
+    filtered.learningGoals = [];
+  }
+
+  return { profile: filtered, visibleFields };
+}
+
+export async function getUserProfile(uid: string): Promise<UserProfile | null> {
+  if (!uid) return null;
+  const ref = doc(db, 'users', uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return { id: snap.id, ...snap.data() } as UserProfile;
+    }
+    return null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+    return null;
+  }
+}
+
+export async function updateUserProfile(
+  uid: string,
+  data: Partial<UserProfile>
+): Promise<void> {
+  if (!uid) return;
+  const ref = doc(db, 'users', uid);
+  try {
+    await updateDoc(ref, {
+      ...data,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function reportUser(reportData: {
+  reporterId: string;
+  reportedUserId: string;
+  reportedUserName: string;
+  roomId?: string;
+  reason: string;
+  details?: string;
+}): Promise<void> {
+  const ref = collection(db, 'reports');
+  try {
+    await addDoc(ref, {
+      reporterId: reportData.reporterId,
+      reportedUserId: reportData.reportedUserId,
+      reportedUserName: reportData.reportedUserName,
+      roomId: reportData.roomId || '',
+      reason: reportData.reason,
+      details: reportData.details || '',
+      timestamp: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'reports');
+  }
+}

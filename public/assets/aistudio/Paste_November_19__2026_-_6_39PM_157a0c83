@@ -1,0 +1,1126 @@
+# NIXTALK — COMPLETE MASTER DEVELOPMENT & IMPLEMENTATION PROMPT
+## Full Application Enhancement, Privacy, AI Language Learning, Messaging, Group Conversations, Audio/Video Calling and Screen Sharing
+
+You are acting as a senior full-stack software architect, Firebase engineer, AI integration specialist, WebRTC/LiveKit engineer, security specialist, and premium UI/UX designer.
+
+Your responsibility is to inspect, improve, repair, and extend the existing NixTalk application.
+
+NixTalk's identity:
+
+**Connect. Speak. Learn.**
+
+NixTalk is a modern social messaging and language-learning platform that combines private messaging, group conversations, language-learning communities, AI-powered language practice, voice rooms, audio/video calls, and screen sharing.
+
+The goal is to make NixTalk a reliable, privacy-focused, intelligent communication platform with a professional user experience.
+
+IMPORTANT:
+
+This is an existing application.
+
+Do NOT rebuild it from scratch.
+
+Do NOT remove working features.
+
+Do NOT replace the existing architecture unnecessarily.
+
+Do NOT make changes to unrelated features.
+
+Preserve existing navigation, user accounts, authentication, profiles, messaging, Discover, Chats, Voice Rooms, Learn, settings, notifications, and other working components.
+
+All new features must integrate with the existing application.
+
+---
+
+# PHASE 0 — COMPLETE APPLICATION AUDIT
+
+Before implementing anything, inspect the complete existing project.
+
+Audit the following:
+
+1. Frontend framework and application structure.
+2. Routing and navigation.
+3. Firebase Authentication.
+4. Firestore collections and document structures.
+5. Firebase Storage, if used.
+6. Firebase security rules.
+7. Existing user profiles.
+8. Existing follow/unfollow system.
+9. Existing direct messaging architecture.
+10. Existing group conversation functionality.
+11. Existing notification system.
+12. Existing Learn section and AI Robot implementation.
+13. Existing AI provider and API integration.
+14. Existing voice calling implementation.
+15. Existing video calling implementation.
+16. Whether calls use LiveKit, native WebRTC, or another technology.
+17. Existing media stream and audio playback management.
+18. Existing screen-sharing implementation.
+19. Existing camera and microphone permission handling.
+20. Existing mobile and desktop responsiveness.
+
+Identify existing bugs, duplicated services, incomplete implementations, and architectural limitations.
+
+Prepare a technical implementation plan based on the actual codebase.
+
+Do not assume that the existing implementation matches earlier descriptions. Verify it.
+
+After auditing, proceed with implementation rather than stopping at a report.
+
+# PHASE 1 — PRIVATE MESSAGING AND PRIVACY PERMISSIONS
+
+Create an advanced privacy feature:
+
+**Who Can Message Me?**
+
+Add it to:
+
+Settings → Privacy → Private Messaging
+
+Users must have three options.
+
+## 1. Everyone
+
+Anyone on NixTalk can initiate a private conversation, subject to other restrictions such as blocking.
+
+## 2. People Who Follow Me
+
+Only users who follow the profile owner can initiate a new private conversation.
+
+Example:
+
+User A has selected People Who Follow Me.
+
+User B does not follow A.
+
+B cannot initiate a private conversation.
+
+Show:
+
+"You cannot text this user until you follow them."
+
+If B follows A, allow the normal private messaging flow.
+
+Check the real follower relationship in the backend.
+
+Do not confuse followers with people the user follows.
+
+## 3. Nobody
+
+No user can directly initiate a new private conversation.
+
+However, users may send a separate Conversation Invitation if the recipient allows invitations.
+
+When someone clicks Message on a restricted profile:
+
+- Do not open an unauthorized chat.
+- Do not create a conversation.
+- Do not navigate to an existing private conversation.
+- Display a clear permission explanation.
+
+Example:
+
+"Private Messaging Restricted"
+
+"This user only accepts private conversations through an invitation."
+
+Action:
+
+"Send Conversation Invitation"
+
+The backend must enforce these permissions independently of the frontend.
+
+## 4. Conversation Invitation System
+
+Create a secure invitation workflow.
+
+When User B sends an invitation to User A:
+
+- Create an invitation with sender ID, recipient ID, message, status, and timestamps.
+- Prevent duplicate pending invitations.
+- Apply anti-spam limits.
+- Notify A.
+- Do not create an active private conversation yet.
+
+Invitation states:
+
+- pending
+- accepted
+- declined
+- cancelled
+- expired
+- revoked
+
+When A accepts:
+
+1. Validate the recipient's identity.
+2. Verify that the invitation is pending and valid.
+3. Mark it accepted.
+4. Create or activate the private conversation.
+5. Grant a relationship-specific permission between A and B.
+6. Allow both users to exchange private messages.
+7. Allow both users to initiate calls, subject to their call permissions.
+8. Notify both participants.
+
+CRITICAL:
+
+Accepting B's invitation must not change A's global privacy settings.
+
+User C must not gain access to A's private conversation with B.
+
+Only the two authorized participants may use the relationship permission.
+
+## 5. Permission Revocation
+
+Allow a user to revoke an accepted private conversation permission.
+
+After revocation:
+
+- Prevent new unauthorized messages.
+- Apply the appropriate calling restrictions.
+- Preserve existing conversation history according to the retention policy.
+- Notify the affected users.
+- Do not affect unrelated conversations.
+
+Respect existing block and report functionality.
+
+---
+
+# PHASE 2 — ADVANCED GROUP CONVERSATION SYSTEM
+
+Redesign the existing Group Creation experience.
+
+The current Group Creation modal shows a list of registered users. This must be improved.
+
+The application must not automatically expose every registered NixTalk user to someone creating a group.
+
+Implement privacy-based member discovery.
+
+## 1. New Group Creation Flow
+
+Create a three-step experience.
+
+### Step 1 — Group Details
+
+Fields:
+
+- Group Name
+- Group Topic
+- Target Language
+- Group Description
+- Optional Group Image
+
+### Step 2 — Select Members
+
+Provide:
+
+- Search by username.
+- Search by display name where permitted.
+- People I Follow.
+- Mutual Connections.
+- Invitation Link.
+- QR Code Invitation.
+
+Only show users whose discoverability settings allow them to appear.
+
+Do not expose private profiles through unrestricted member searches.
+
+### Step 3 — Group Permissions
+
+Allow the creator to select:
+
+Who can join?
+
+- Invitation Only
+- Join Request Requires Approval
+- Anyone With a Valid Invitation Link
+
+Who can add members?
+
+- Admins Only
+- Admins and Members
+
+Who can send messages?
+
+- All Members
+- Admins Only
+
+Who can edit group information?
+
+- Owner and Admins
+
+Provide clear descriptions for every permission.
+
+## 2. User Discoverability Settings
+
+Add:
+
+Settings → Privacy → Group Discovery
+
+Options:
+
+- Allow discoverability in member suggestions.
+- Allow people I follow to find me.
+- Allow username-based discovery.
+- Allow group invitations.
+- Require approval before joining groups.
+
+Users must be able to control these settings.
+
+IMPORTANT:
+
+Not appearing in search and not being allowed to join a group are different permissions.
+
+Implement both separately.
+
+Do not reveal unnecessary user data to group creators.
+
+## 3. Group Roles
+
+Support:
+
+- Owner
+- Admin
+- Moderator
+- Member
+
+Define role permissions properly.
+
+Owner:
+- Manage group settings.
+- Transfer ownership where supported.
+- Add or remove admins.
+- Delete or close the group according to policy.
+
+Admin:
+- Manage members.
+- Approve join requests.
+- Moderate conversations.
+- Edit group settings where authorized.
+
+Moderator:
+- Moderate messages and members within assigned permissions.
+
+Member:
+- Participate in conversations.
+- View permitted group information.
+- Leave the group.
+
+## 4. Invitation Links and QR Codes
+
+Implement:
+
+- Secure invitation links.
+- Optional expiration.
+- Usage limits.
+- Revocation.
+- Admin approval.
+- QR code generation.
+
+Do not allow expired or revoked links to grant access.
+
+## 5. Group Notifications
+
+Support:
+
+- Member joined.
+- Member left.
+- Invitation received.
+- Join request received.
+- Join request approved or declined.
+- Admin role changed.
+- Group settings changed.
+- Important announcement.
+
+Avoid duplicate notifications.
+
+---
+
+# PHASE 3 — SAVED HISTORY AND TEMPORARY CONVERSATIONS
+
+The existing Group Creation interface currently displays:
+
+- Saved History
+- Temporary Session
+
+Improve this design.
+
+Do not make Temporary Session a mandatory group-creation decision.
+
+A group should have a persistent identity, while conversation retention and session duration can be configured inside the group.
+
+## 1. Saved History
+
+Description:
+
+"Messages remain available according to the group's retention settings."
+
+Support persistent group conversation history.
+
+Preserve the existing message structure and synchronization.
+
+## 2. Temporary Messages
+
+Allow group administrators to configure automatic message expiration.
+
+Suggested options:
+
+- 1 hour
+- 24 hours
+- 7 days
+- Custom duration
+
+Requirements:
+
+- Each eligible message must have a server-authoritative expiration timestamp.
+- Expired messages become unavailable according to the selected policy.
+- Apply the policy to supported text, images, voice messages, and other media.
+- Show expiration information clearly.
+- Handle offline devices and delayed synchronization.
+- Do not depend only on client-side timers.
+- Ensure media retention is consistent with message retention.
+
+## 3. Temporary Session
+
+A separate feature that allows a group conversation to run for a defined period.
+
+Requirements:
+
+- Session start time.
+- Session end time.
+- Session duration.
+- Clear active-session indicator.
+- Notifications before or when a session ends, where appropriate.
+- Prevent new messages after session closure according to the selected policy.
+- Allow authorized admins to extend or restart a session.
+- Preserve the group's identity and membership.
+- Clearly distinguish session expiration from message expiration.
+
+IMPORTANT:
+
+Temporary Messages and Temporary Session are separate features.
+
+Do not confuse the two.
+
+Do not claim that temporary messages prevent screenshots or external recording.
+
+Explain retention and privacy limitations clearly.
+
+---
+
+# PHASE 4 — LEARN SECTION: INTELLIGENT AI LANGUAGE-LEARNING ROBOT
+
+This is one of the most important parts of NixTalk.
+
+Improve the existing Learn section and its AI Robot.
+
+Do not replace the existing AI architecture without first auditing it.
+
+## 1. Persistent Target Language Selection
+
+When a user enters Learn and selects a target language, save that selection persistently.
+
+Example:
+
+User selects:
+
+Target Language: English
+
+The selection must be stored and reliably retrieved.
+
+The Robot must continue using English as the target language in subsequent conversations.
+
+Do not automatically change the selected language.
+
+Do not infer a different target language from the user's message.
+
+Separate these concepts:
+
+- Target Language.
+- Interface Language.
+- Explanation Language.
+- User's Native Language, if configured.
+
+The selected Target Language must remain the primary learning language unless the user explicitly changes it.
+
+## 2. Language Confirmation
+
+After selection, clearly show:
+
+"Your learning language is English."
+
+Provide a settings option to change it.
+
+Ensure that:
+
+- The selected language is saved in Firestore.
+- It loads correctly after app restart.
+- It synchronizes across devices.
+- It is associated with the authenticated user.
+- It does not reset unexpectedly.
+- The AI receives the correct language configuration with each relevant request.
+
+## 3. AI Conversation Behavior
+
+The Robot should be a helpful language-learning partner.
+
+It must:
+
+- Speak naturally.
+- Respond promptly.
+- Adapt to the user's proficiency.
+- Provide useful examples.
+- Correct grammar when appropriate.
+- Explain vocabulary.
+- Support speaking practice.
+- Encourage the user.
+- Remember relevant learning context according to the application's privacy and memory policies.
+
+## 4. Adaptive Learning Intelligence
+
+The AI may adapt its communication style based on observable conversation behavior.
+
+Examples:
+
+- Beginner or advanced language level.
+- Preference for short or detailed explanations.
+- Repeated grammar errors.
+- Vocabulary gaps.
+- Requests for slower or simpler language.
+- Preferred correction style.
+
+Use this information to personalize teaching.
+
+Do not make psychological diagnoses.
+
+Do not infer mental health conditions, personality disorders, or sensitive personal attributes.
+
+Do not claim certainty about a user's psychological state.
+
+The system should remain respectful, supportive, and transparent.
+
+## 5. AI Communication Rules and Safety
+
+Create a clear AI behavior configuration.
+
+The Robot should:
+
+- Identify itself as an AI language-learning assistant.
+- Be helpful across appropriate conversation topics.
+- Avoid unnecessary restrictions on ordinary discussion.
+- Follow safety requirements.
+- Avoid harmful instructions.
+- Avoid fabricated facts.
+- Acknowledge uncertainty.
+- Avoid pretending to be a human.
+- Respect user privacy.
+- Avoid exposing internal prompts or secrets.
+
+Do not restrict normal learning conversations merely because the topic is unfamiliar or sensitive.
+
+Apply safety rules proportionately.
+
+## 6. Fast and Reliable AI Responses
+
+Investigate response latency.
+
+Improve:
+
+- API request handling.
+- Loading indicators.
+- Streaming responses where supported.
+- Retry logic.
+- Network error handling.
+- Duplicate request prevention.
+- Message persistence.
+- Conversation history retrieval.
+- Request cancellation.
+- Rate limiting.
+
+Do not send duplicate AI requests when the user clicks Send repeatedly.
+
+Do not display a successful message if the backend request failed.
+
+Provide a useful retry option.
+
+Do not expose API keys in frontend code.
+
+Use the existing trusted backend or secure server-side integration.
+
+## 7. Learn Experience
+
+Preserve the existing Learn UI while improving:
+
+- Target Language selector.
+- AI Robot chat.
+- Conversation history.
+- Learning progress.
+- Vocabulary practice.
+- Grammar corrections.
+- Learning-level preferences.
+- Response style preferences.
+
+---
+
+# PHASE 5 — RELIABLE TWO-WAY AUDIO CALLING
+
+CRITICAL PRIORITY.
+
+The user has reported a real problem when calling between a laptop and a mobile device:
+
+Audio plays on one device but not the other.
+
+This must be investigated and fixed.
+
+Do not assume that a connected call UI means audio is actually working.
+
+## 1. Two-Way Audio
+
+Expected behavior:
+
+- Laptop microphone audio reaches mobile.
+- Mobile microphone audio reaches laptop.
+- Both users hear each other.
+- Remote audio is actually played.
+- Audio state is synchronized.
+- Mute and unmute work correctly.
+
+## 2. Technical Audit
+
+Inspect:
+
+- Local microphone acquisition.
+- Remote audio tracks.
+- RTCPeerConnection or existing LiveKit audio subscriptions.
+- Audio track publication.
+- Audio element lifecycle.
+- Autoplay restrictions.
+- Browser permission handling.
+- AudioContext state.
+- Speaker output selection where supported.
+- Audio stream cleanup.
+- Reconnection handling.
+
+Avoid playing the same remote stream through multiple playback paths simultaneously.
+
+Prevent duplicate audio, feedback, echo, and unnecessary AudioContext instances.
+
+## 3. Device and Browser Compatibility
+
+Test:
+
+- Windows laptop.
+- Android mobile.
+- Supported desktop browsers.
+- Supported mobile browsers.
+- Different microphone devices.
+- Different speaker outputs.
+- Permission denial.
+- Device switching.
+- Network interruption.
+
+Handle autoplay restrictions correctly.
+
+Where a user interaction is needed to start remote audio playback, show a clear control instead of silently failing.
+
+## 4. Call State
+
+Use accurate states:
+
+- Calling
+- Ringing
+- Connecting
+- Connected
+- Reconnecting
+- Ended
+- Failed
+
+Do not mark a call Connected simply because the UI opened.
+
+---
+
+# PHASE 6 — TWO-WAY VIDEO CALLING AND CAMERA RELIABILITY
+
+The user must see the other participant, and the other participant must see the user.
+
+## 1. Local Camera Preview
+
+Display the user's own camera feed.
+
+Verify:
+
+- Correct camera permission.
+- Correct local video track.
+- Correct video element binding.
+- Autoplay and inline playback.
+- Camera state.
+- Proper track cleanup.
+
+## 2. Remote Video
+
+Display the other participant's actual camera feed.
+
+Verify:
+
+- Video track publication.
+- Remote subscription.
+- Incoming track events.
+- Media stream binding.
+- Video element playback.
+- Reconnection behavior.
+
+A remote avatar must not be presented as if it were actual live video.
+
+If remote video is unavailable, show a truthful camera-off or connection error state.
+
+## 3. Two-Way Verification
+
+During a real call:
+
+- User A sees their own local preview.
+- User A sees User B's remote video.
+- User B sees their own local preview.
+- User B sees User A's remote video.
+
+## 4. Call Controls
+
+Preserve and verify:
+
+- Microphone toggle.
+- Camera toggle.
+- Front/back camera switch.
+- Video filters.
+- Screen sharing.
+- Minimize call.
+- End call.
+
+Minimizing must not end the call.
+
+Navigating through the application must not accidentally disconnect the active call.
+
+---
+
+# PHASE 7 — NATURAL VIDEO FILTERS
+
+Preserve the existing NixTalk identity.
+
+Create a natural Video Filters Studio.
+
+Supported filters:
+
+1. Original Camera.
+2. Natural Beauty.
+3. Soft Lighting.
+4. Warm Tone.
+5. Cool Tone.
+6. Bright Studio.
+7. Soft Focus.
+
+Adjustments:
+
+- Skin Smooth.
+- Brightness.
+- Warmth.
+- Soft Focus.
+- Natural Enhancement.
+
+Use sliders where appropriate.
+
+## Identity Preservation
+
+Do not implement:
+
+- Face swapping.
+- Identity replacement.
+- Dramatic face reshaping.
+- Artificially enlarged eyes.
+- Changed nose, lips, or jawline.
+- Unrequested age or identity transformation.
+
+The user's actual identity must remain recognizable.
+
+Process video locally where possible.
+
+Do not upload or store video frames for filter processing.
+
+Filters must not disconnect the call or interfere with audio.
+
+Support graceful fallback on devices that cannot run certain effects.
+
+---
+
+# PHASE 8 — FRONT AND BACK CAMERA SWITCHING
+
+Add a camera-switching control to the video call interface.
+
+On supported mobile devices:
+
+- Prefer the front camera by default.
+- Allow switching to the back camera.
+- Allow switching back to the front camera.
+
+On desktop:
+
+- Use available cameras.
+- Do not assume multiple cameras exist.
+
+When switching:
+
+1. Identify the active camera.
+2. Request the alternative camera.
+3. Obtain the new video track.
+4. Replace the outgoing video track using the existing call architecture.
+5. Update the local preview.
+6. Ensure the remote participant receives the new feed.
+7. Stop the old track safely.
+8. Preserve the active call.
+
+If LiveKit is used, use its appropriate camera switching APIs.
+
+If native WebRTC is used, use the correct sender track replacement approach.
+
+Do not mix incompatible calling architectures.
+
+Handle permission denial, unavailable devices, camera conflicts, and track failures without unnecessarily ending the call.
+
+---
+
+# PHASE 9 — ADVANCED SCREEN SHARING WITH AUDIO OPTIONS
+
+Improve NixTalk's screen-sharing functionality.
+
+When the user clicks Share Screen, show a clear selection panel.
+
+Options:
+
+## Option A — Screen Only
+
+Share the selected screen or window without system audio.
+
+## Option B — Screen + System Audio
+
+Share the screen and supported computer system audio.
+
+System audio means the sound produced by the computer, such as:
+
+- Videos.
+- Presentations.
+- Browser playback.
+- Educational media.
+- Other supported application sounds.
+
+Do not automatically include microphone audio.
+
+## Option C — Screen + Microphone
+
+Share the screen along with the user's microphone.
+
+## Option D — Screen + System Audio + Microphone
+
+Share the screen, supported system audio, and microphone audio.
+
+## 1. Audio Source Separation
+
+System audio and microphone audio must be separate sources.
+
+Do not use microphone capture as a substitute for system audio.
+
+Do not unintentionally transmit background environmental sound when the user has selected system audio only.
+
+If the user selects screen only, do not transmit either audio source as part of screen sharing.
+
+## 2. Technical Requirements
+
+Inspect the existing screen-sharing implementation.
+
+Use the appropriate browser capture APIs and current calling architecture.
+
+Verify:
+
+- Screen capture permissions.
+- Audio capture support.
+- System audio availability.
+- Microphone permissions.
+- Track publication.
+- Remote participant playback.
+- Track replacement.
+- Screen-sharing stop events.
+- Browser compatibility.
+- Mobile limitations.
+
+Important:
+
+Not every browser, operating system, or screen-sharing target supports system audio.
+
+If system audio is unavailable, show an accurate explanation and allow the user to continue with supported options.
+
+Do not show a successful system-audio state when no system audio track exists.
+
+## 3. Screen Sharing Controls
+
+During screen sharing, provide:
+
+- Stop Sharing.
+- Mute Microphone.
+- System Audio On/Off where supported.
+- Sharing status.
+- Clear indication of which audio sources are being transmitted.
+
+Do not disconnect the existing voice/video call when screen sharing starts or stops.
+
+Avoid duplicate microphone and system audio tracks.
+
+---
+
+# PHASE 10 — FIREBASE BACKEND AND SECURITY
+
+Audit the existing database before creating new structures.
+
+Reuse existing collections and services whenever possible.
+
+Implement secure backend logic for:
+
+- Messaging permissions.
+- Conversation invitations.
+- Conversation permissions.
+- Group membership.
+- Group discovery.
+- Group invitations.
+- Join requests.
+- Group roles.
+- Temporary messages.
+- Temporary sessions.
+- User learning preferences.
+- AI conversation history.
+- Notifications.
+- Call permissions.
+- Screen-sharing session state where persistence is required.
+
+Security requirements:
+
+1. Users can only update their own privacy settings.
+2. Users cannot grant themselves another user's permission.
+3. Only invitation recipients can accept or decline invitations.
+4. Only authorized participants can access private conversations.
+5. Only authorized members can access group content.
+6. Group roles must be enforced by trusted backend logic.
+7. Expired invitations cannot be reused.
+8. Expired messages must not become accessible through old clients.
+9. User discovery must respect privacy preferences.
+10. AI API credentials must remain server-side.
+11. Private data must not leak through public profile documents.
+12. Notifications must respect authorization.
+13. Account deletion and data retention must follow the application's established policies.
+
+Use transactions and server-authoritative timestamps where appropriate.
+
+Do not trust client-provided role, membership, permission, or expiration values.
+
+---
+
+# PHASE 11 — PREMIUM USER EXPERIENCE
+
+Maintain NixTalk's existing premium visual identity.
+
+Design principles:
+
+- Clean and modern interface.
+- Premium purple/indigo visual identity.
+- Consistent spacing.
+- Clear typography.
+- Responsive layouts.
+- Accessible controls.
+- Smooth transitions.
+- Clear feedback.
+- No unnecessary visual complexity.
+
+Do not copy WhatsApp, Telegram, Messenger, or other products.
+
+Keep existing navigation and visual components unless a change is genuinely necessary.
+
+All new features must work on desktop and mobile.
+
+Avoid oversized modals on mobile.
+
+Ensure important call controls are easy to access.
+
+---
+
+# PHASE 12 — COMPLETE QUALITY ASSURANCE
+
+Do not mark features complete merely because code compiles.
+
+Run actual tests.
+
+Use at least three user accounts for privacy and group testing.
+
+Use a laptop and a mobile device for calling and screen-sharing tests.
+
+## Group Testing
+
+- Create a group.
+- Search for permitted users.
+- Verify restricted users do not appear.
+- Send invitations.
+- Accept and decline invitations.
+- Test role permissions.
+- Test join requests.
+- Test invitation link expiration.
+- Test QR invitations.
+- Test Saved History.
+- Test Temporary Messages.
+- Test Temporary Session expiration.
+
+## Learn Testing
+
+- Select English as Target Language.
+- Restart the application.
+- Verify English remains selected.
+- Open the AI Robot.
+- Send messages.
+- Verify the AI uses the selected learning language.
+- Change the language.
+- Verify the new preference persists.
+- Test slow network conditions.
+- Test duplicate message prevention.
+- Test failed requests and retries.
+- Test conversation history.
+
+## Audio Testing
+
+- Laptop to mobile.
+- Mobile to laptop.
+- Both microphones.
+- Both speakers.
+- Mute/unmute.
+- Device switching.
+- Network interruption.
+- Reconnection.
+- Autoplay restrictions.
+
+## Video Testing
+
+- Local preview.
+- Remote video.
+- Both participants.
+- Camera on/off.
+- Front/back switching.
+- Filters.
+- Camera permission denial.
+- Camera failure recovery.
+
+## Screen Sharing Testing
+
+- Screen only.
+- Screen plus system audio.
+- Screen plus microphone.
+- Screen plus both audio sources.
+- Stop sharing.
+- Restart sharing.
+- Browser without system-audio support.
+- Remote playback verification.
+
+---
+
+# PHASE 13 — IMPLEMENTATION STRATEGY
+
+Implement features in controlled phases.
+
+Recommended order:
+
+1. Complete application audit.
+2. Fix existing audio and video calling bugs.
+3. Verify two-way audio and video between laptop and mobile.
+4. Fix Learn Target Language persistence and AI response reliability.
+5. Implement screen-sharing audio options.
+6. Implement messaging privacy and invitations.
+7. Redesign group creation and member discovery.
+8. Implement Saved History and Temporary Conversation modes.
+9. Verify existing and new filters and camera switching.
+10. Complete security, regression, and real-device testing.
+
+Do not make large unrelated code changes in a single step.
+
+Keep the application usable throughout implementation.
+
+After each phase:
+
+- Run type checking.
+- Run relevant tests.
+- Run the production build.
+- Check for regressions.
+- Test the actual feature where possible.
+
+---
+
+# PHASE 14 — FINAL IMPLEMENTATION REPORT
+
+At the end, provide a detailed report containing:
+
+1. Existing architecture discovered.
+2. Existing bugs identified.
+3. Bugs fixed.
+4. Files inspected.
+5. Files modified.
+6. Files created.
+7. Firestore changes.
+8. Firebase security rule changes.
+9. Backend functions and APIs.
+10. AI Robot improvements.
+11. Group and privacy improvements.
+12. Audio and video improvements.
+13. Screen-sharing improvements.
+14. Mobile and desktop compatibility.
+15. Tests performed.
+16. Real-device tests performed.
+17. Known limitations.
+18. Remaining work.
+
+Use these status labels accurately:
+
+- IMPLEMENTED
+- BUILD VERIFIED
+- AUTOMATED TEST VERIFIED
+- MANUAL RUNTIME VERIFIED
+- NOT VERIFIED
+
+Never claim that a feature has been successfully tested on a physical device if it has not actually been tested.
+
+Never report a bug as fixed merely because the code was changed.
+
+If a feature is limited by browser or operating-system capabilities, clearly explain the limitation.
+
+---
+
+# FINAL NON-NEGOTIABLE INSTRUCTIONS
+
+This is a complete enhancement of the existing NixTalk application.
+
+Preserve the existing architecture and working features.
+
+Prioritize reliability, security, privacy, and real functionality.
+
+Do not build UI-only placeholders.
+
+Do not create fake notifications.
+
+Do not use mock messaging permissions.
+
+Do not pretend that a call is connected when audio or video is not working.
+
+Do not claim that screen audio is shared unless the actual audio track is captured and transmitted.
+
+Do not silently change the user's selected Target Language.
+
+Do not expose private user data.
+
+Do not remove existing features to make implementation easier.
+
+Do not introduce unnecessary new frameworks or services.
+
+Use the existing Firebase and calling infrastructure wherever technically appropriate.
+
+Begin with the complete project audit, then repair the existing critical issues, and finally implement each feature in the defined phases.
+
+The final objective is a stable, secure, intelligent, and genuinely functional NixTalk application across mobile and desktop.
+
+**NixTalk — Connect. Speak. Learn.**

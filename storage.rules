@@ -1,0 +1,118 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny safety net
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isConversationParticipantInDb(dbPath, convId) {
+      let convDoc = /databases/$(dbPath)/documents/conversations/$(convId);
+      let roomDoc = /databases/$(dbPath)/documents/rooms/$(convId);
+      return isSignedIn() && (
+        (
+          firestore.exists(convDoc) &&
+          request.auth.uid in firestore.get(convDoc).data.participantUids &&
+          (
+            firestore.get(convDoc).data.isGroup == true ||
+            (
+              firestore.get(convDoc).data.participantUids.size() == 2 &&
+              !firestore.exists(/databases/$(dbPath)/documents/users/$(
+                firestore.get(convDoc).data.participantUids[0] == request.auth.uid
+                  ? firestore.get(convDoc).data.participantUids[1]
+                  : firestore.get(convDoc).data.participantUids[0]
+              )/blocks/$(request.auth.uid)) &&
+              !firestore.exists(/databases/$(dbPath)/documents/users/$(request.auth.uid)/blocks/$(
+                firestore.get(convDoc).data.participantUids[0] == request.auth.uid
+                  ? firestore.get(convDoc).data.participantUids[1]
+                  : firestore.get(convDoc).data.participantUids[0]
+              ))
+            )
+          )
+        ) ||
+        (
+          firestore.exists(roomDoc) &&
+          (
+            firestore.get(roomDoc).data.hostUserId == request.auth.uid ||
+            (('currentHostUid' in firestore.get(roomDoc).data) && firestore.get(roomDoc).data.currentHostUid == request.auth.uid) ||
+            (('speakerUids' in firestore.get(roomDoc).data) && request.auth.uid in firestore.get(roomDoc).data.speakerUids) ||
+            (('listenerUids' in firestore.get(roomDoc).data) && request.auth.uid in firestore.get(roomDoc).data.listenerUids)
+          )
+        )
+      );
+    }
+
+    function isConversationParticipant(convId) {
+      // Check default database (emulator / standard) or configured production named database
+      return isConversationParticipantInDb('(default)', convId) ||
+             isConversationParticipantInDb('ai-studio-sapphi-b1792f02-a0df-4a85-a64f-e0224692bb41', convId);
+    }
+
+    function isAllowedAttachmentContentType() {
+      return request.resource.contentType != null && (
+        (request.resource.contentType.matches('image/.*') && request.resource.contentType != 'image/svg+xml') ||
+        request.resource.contentType.matches('video/.*') ||
+        request.resource.contentType.matches('audio/.*') ||
+        request.resource.contentType in [
+          'application/pdf',
+          'application/zip',
+          'application/x-zip-compressed',
+          'application/msword',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'application/vnd.ms-excel',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'application/vnd.ms-powerpoint',
+          'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          'application/rtf',
+          'application/vnd.oasis.opendocument.text',
+          'text/plain',
+          'text/csv',
+          'text/tab-separated-values',
+          'text/rtf',
+          'text/markdown'
+        ]
+      );
+    }
+
+    // Profile photos: Users can read all profile photos, write to their own folder (<= 5MB, non-SVG images)
+    match /profile-photos/{userId}/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isOwner(userId) &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*') &&
+        request.resource.contentType != 'image/svg+xml';
+      allow delete: if isOwner(userId);
+    }
+
+    // Chat attachments: Authenticated conversation/room participants can upload & view files (<= 15MB)
+    match /chat-attachments/{conversationId}/{allPaths=**} {
+      allow read: if isSignedIn() && isConversationParticipant(conversationId);
+      allow create: if isSignedIn() &&
+        isConversationParticipant(conversationId) &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 15 * 1024 * 1024 &&
+        request.resource.metadata != null &&
+        request.resource.metadata.uploaderUid == request.auth.uid &&
+        isAllowedAttachmentContentType();
+      allow update: if false;
+      allow delete: if isSignedIn() &&
+        isConversationParticipant(conversationId) &&
+        resource != null &&
+        resource.metadata != null &&
+        resource.metadata.uploaderUid == request.auth.uid;
+    }
+  }
+}

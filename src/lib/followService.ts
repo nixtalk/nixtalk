@@ -1,0 +1,532 @@
+import {
+  doc,
+  getDoc,
+  setDoc,
+  deleteDoc,
+  updateDoc,
+  increment,
+  serverTimestamp,
+  onSnapshot,
+  collection,
+  getDocs,
+  query,
+  orderBy,
+  limit,
+  startAfter,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import { UserProfile } from '../types';
+
+export async function followUser(
+  currentUid: string,
+  currentUser: Partial<UserProfile>,
+  targetUid: string,
+  targetUser: Partial<UserProfile>
+): Promise<void> {
+  if (!currentUid || !targetUid || currentUid === targetUid || currentUid === 'user_current') {
+    return;
+  }
+
+  const followerRef = doc(db, 'users', targetUid, 'followers', currentUid);
+  const followingRef = doc(db, 'users', currentUid, 'following', targetUid);
+
+  const targetProfileRef = doc(db, 'users', targetUid);
+  const currentProfileRef = doc(db, 'users', currentUid);
+
+  const safeFollowerName = String(currentUser.displayName || 'User').slice(0, 120);
+  const safeFollowerAvatar = String(currentUser.photoURL || currentUser.avatar || '').slice(0, 2048);
+  const safeTargetName = String(targetUser.displayName || 'User').slice(0, 120);
+  const safeTargetAvatar = String(targetUser.photoURL || targetUser.avatar || '').slice(0, 2048);
+
+  try {
+    const [existingFollower, existingFollowing] = await Promise.all([
+      getDoc(followerRef).catch(() => null),
+      getDoc(followingRef).catch(() => null),
+    ]);
+
+    const alreadyFollower = Boolean(existingFollower?.exists());
+    const alreadyFollowing = Boolean(existingFollowing?.exists());
+
+    // Fully idempotent if both relationship docs already exist
+    if (alreadyFollower && alreadyFollowing) {
+      return;
+    }
+
+    // Atomically write relationship records so partial states never occur
+    const batch = writeBatch(db);
+    batch.set(followerRef, {
+      followerUid: currentUid,
+      followerName: safeFollowerName,
+      followerAvatar: safeFollowerAvatar,
+      createdAt: serverTimestamp(),
+    });
+
+    batch.set(followingRef, {
+      targetUid: targetUid,
+      targetName: safeTargetName,
+      targetAvatar: safeTargetAvatar,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    // Only increment counts on a genuinely new follow
+    if (!alreadyFollower) {
+      await updateDoc(targetProfileRef, {
+        followersCount: increment(1),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+
+      await updateDoc(currentProfileRef, {
+        followingCount: increment(1),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+
+    // Award safe follower diamond bonus
+    try {
+      const { rewardFollowerBonus } = await import('./rewardService');
+      const rewardResult = await rewardFollowerBonus(targetUid);
+      if (!rewardResult.success && !rewardResult.alreadyClaimed) {
+        console.warn('[FollowService]: Follower bonus reward notice:', rewardResult.message);
+      }
+    } catch (rewardErr) {
+      console.warn('[FollowService]: Failed to invoke follower bonus reward:', rewardErr);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${targetUid}/followers/${currentUid}`);
+  }
+}
+
+export async function unfollowUser(currentUid: string, targetUid: string): Promise<void> {
+  if (!currentUid || !targetUid || currentUid === targetUid || currentUid === 'user_current') {
+    return;
+  }
+
+  const followerRef = doc(db, 'users', targetUid, 'followers', currentUid);
+  const followingRef = doc(db, 'users', currentUid, 'following', targetUid);
+
+  const targetProfileRef = doc(db, 'users', targetUid);
+  const currentProfileRef = doc(db, 'users', currentUid);
+
+  try {
+    const existingFollower = await getDoc(followerRef).catch(() => null);
+    const wasFollower = Boolean(existingFollower?.exists());
+
+    const batch = writeBatch(db);
+    batch.delete(followerRef);
+    batch.delete(followingRef);
+    await batch.commit();
+
+    if (wasFollower) {
+      await updateDoc(targetProfileRef, {
+        followersCount: increment(-1),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+
+      await updateDoc(currentProfileRef, {
+        followingCount: increment(-1),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${targetUid}/followers/${currentUid}`);
+  }
+}
+
+export function subscribeFollowStatus(
+  currentUid: string,
+  targetUid: string,
+  callback: (isFollowing: boolean) => void
+): () => void {
+  if (!currentUid || !targetUid || currentUid === targetUid) {
+    callback(false);
+    return () => {};
+  }
+
+  const followingRef = doc(db, 'users', currentUid, 'following', targetUid);
+  return onSnapshot(
+    followingRef,
+    snap => {
+      callback(snap.exists());
+    },
+    err => {
+      console.warn('Follow status snapshot error:', err);
+      callback(false);
+    }
+  );
+}
+
+export function subscribeFollowerCounts(
+  userId: string,
+  callback: (counts: { followersCount: number; followingCount: number }) => void
+): () => void {
+  if (!userId) {
+    callback({ followersCount: 0, followingCount: 0 });
+    return () => {};
+  }
+
+  const followersCol = collection(db, 'users', userId, 'followers');
+  const followingCol = collection(db, 'users', userId, 'following');
+
+  let followersCount = 0;
+  let followingCount = 0;
+
+  const unsubFollowers = onSnapshot(
+    followersCol,
+    snap => {
+      followersCount = snap.size;
+      callback({ followersCount, followingCount });
+    },
+    err => {
+      console.warn('Followers count listener notice:', err);
+    }
+  );
+
+  const unsubFollowing = onSnapshot(
+    followingCol,
+    snap => {
+      followingCount = snap.size;
+      callback({ followersCount, followingCount });
+    },
+    err => {
+      console.warn('Following count listener notice:', err);
+    }
+  );
+
+  return () => {
+    unsubFollowers();
+    unsubFollowing();
+  };
+}
+
+export async function blockUser(
+  currentUid: string,
+  targetUid: string,
+  targetName: string
+): Promise<void> {
+  if (currentUid === targetUid) return;
+
+  const blockRef = doc(db, 'users', currentUid, 'blocks', targetUid);
+  try {
+    await setDoc(blockRef, {
+      blockedUid: targetUid,
+      blockedName: String(targetName || 'User').slice(0, 120),
+      createdAt: serverTimestamp(),
+    });
+
+    // Unfollow automatically if following
+    await unfollowUser(currentUid, targetUid).catch(() => {});
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/blocks/${targetUid}`);
+  }
+}
+
+export async function unblockUser(currentUid: string, targetUid: string): Promise<void> {
+  const blockRef = doc(db, 'users', currentUid, 'blocks', targetUid);
+  try {
+    await deleteDoc(blockRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/blocks/${targetUid}`);
+  }
+}
+
+export function subscribeBlockedUsers(
+  currentUid: string,
+  callback: (blockedUids: string[]) => void
+): () => void {
+  if (!currentUid) {
+    callback([]);
+    return () => {};
+  }
+
+  const blocksCol = collection(db, 'users', currentUid, 'blocks');
+  return onSnapshot(
+    blocksCol,
+    snap => {
+      const uids = snap.docs.map(d => d.id);
+      callback(uids);
+    },
+    err => {
+      console.warn('Blocked users snapshot error:', err);
+      callback([]);
+    }
+  );
+}
+
+export async function fetchFollowingList(
+  currentUid: string,
+  limitCount: number = 20,
+  startAfterDoc?: any
+): Promise<{
+  items: {
+    uid: string;
+    displayName: string;
+    photoURL?: string;
+    countryCode?: string;
+    countryFlag?: string;
+    bio?: string;
+    nativeLanguages?: string[];
+    learningLanguages?: string[];
+    proficiencyLevels?: Record<string, string>;
+    interests?: string[];
+    followedAt?: number;
+  }[];
+  lastDoc: any | null;
+}> {
+  if (!currentUid) return { items: [], lastDoc: null };
+  const followingCol = collection(db, 'users', currentUid, 'following');
+  
+  let q = query(followingCol, orderBy('createdAt', 'desc'), limit(limitCount));
+  if (startAfterDoc) {
+    q = query(followingCol, orderBy('createdAt', 'desc'), startAfter(startAfterDoc), limit(limitCount));
+  }
+
+  try {
+    const snap = await getDocs(q);
+    if (snap.empty) return { items: [], lastDoc: null };
+
+    const lastDoc = snap.docs[snap.docs.length - 1];
+    const list = await Promise.all(
+      snap.docs.map(async docSnap => {
+        const targetUid = docSnap.id;
+        const targetData = docSnap.data();
+        const userDocRef = doc(db, 'users', targetUid);
+        const userSnap = await getDoc(userDocRef).catch(() => null);
+
+        if (userSnap && userSnap.exists()) {
+          const u = userSnap.data();
+          const name = u.displayName || targetData.targetName || 'Learner';
+          const avatar = u.photoURL || targetData.targetAvatar || '';
+          const cCode = u.countryCode || 'PK';
+          const cFlag = u.countryFlag || '🇵🇰';
+          const nativeLangs = u.nativeLanguages || ['English'];
+          const learningLangs = u.learningLanguages || ['Spanish'];
+          return {
+            uid: targetUid,
+            targetUid,
+            displayName: name,
+            targetDisplayName: name,
+            photoURL: avatar,
+            targetPhotoURL: avatar,
+            countryCode: cCode,
+            targetCountryCode: cCode,
+            countryFlag: cFlag,
+            targetCountryFlag: cFlag,
+            bio: u.bio || '',
+            nativeLanguages: nativeLangs,
+            targetNativeLanguage: nativeLangs[0] || 'English',
+            learningLanguages: learningLangs,
+            targetLearningLanguages: learningLangs,
+            proficiencyLevels: u.proficiencyLevels || {},
+            interests: u.interests || ['Culture', 'Travel'],
+            profileVisibility: u.profileVisibility || 'public',
+            fieldVisibility: u.fieldVisibility || undefined,
+            showOnlineStatus: u.showOnlineStatus !== false,
+            followedAt: targetData.createdAt?.toMillis ? targetData.createdAt.toMillis() : Date.now(),
+          };
+        } else {
+          const name = targetData.targetName || 'Learner';
+          const avatar = targetData.targetAvatar || '';
+          return {
+            uid: targetUid,
+            targetUid,
+            displayName: name,
+            targetDisplayName: name,
+            photoURL: avatar,
+            targetPhotoURL: avatar,
+            countryCode: targetData.countryCode || 'PK',
+            targetCountryCode: targetData.countryCode || 'PK',
+            countryFlag: targetData.countryFlag || '🇵🇰',
+            targetCountryFlag: targetData.countryFlag || '🇵🇰',
+            bio: '',
+            nativeLanguages: ['English'],
+            targetNativeLanguage: 'English',
+            learningLanguages: ['Spanish'],
+            targetLearningLanguages: ['Spanish'],
+            proficiencyLevels: {},
+            interests: ['Culture'],
+            profileVisibility: 'public',
+            followedAt: targetData.createdAt?.toMillis ? targetData.createdAt.toMillis() : Date.now(),
+          };
+        }
+      })
+    );
+
+    return { items: list, lastDoc };
+  } catch (err) {
+    console.error('Error fetching following list:', err);
+    return { items: [], lastDoc: null };
+  }
+}
+
+export async function fetchFollowersList(
+  currentUid: string,
+  limitCount: number = 20,
+  startAfterDoc?: any
+): Promise<{
+  items: {
+    uid: string;
+    displayName: string;
+    photoURL?: string;
+    countryCode?: string;
+    countryFlag?: string;
+    bio?: string;
+    nativeLanguages?: string[];
+    learningLanguages?: string[];
+    proficiencyLevels?: Record<string, string>;
+    interests?: string[];
+    isFollowingBack?: boolean;
+    followedAt?: number;
+  }[];
+  lastDoc: any | null;
+}> {
+  if (!currentUid) return { items: [], lastDoc: null };
+  const followersCol = collection(db, 'users', currentUid, 'followers');
+  
+  let q = query(followersCol, orderBy('createdAt', 'desc'), limit(limitCount));
+  if (startAfterDoc) {
+    q = query(followersCol, orderBy('createdAt', 'desc'), startAfter(startAfterDoc), limit(limitCount));
+  }
+
+  try {
+    const snap = await getDocs(q);
+    if (snap.empty) return { items: [], lastDoc: null };
+
+    const lastDoc = snap.docs[snap.docs.length - 1];
+
+    const followingCol = collection(db, 'users', currentUid, 'following');
+    const followingSnap = await getDocs(followingCol).catch(() => null);
+    const followingSet = new Set(followingSnap ? followingSnap.docs.map(d => d.id) : []);
+
+    const list = await Promise.all(
+      snap.docs.map(async docSnap => {
+        const followerUid = docSnap.id;
+        const followerData = docSnap.data();
+        const userDocRef = doc(db, 'users', followerUid);
+        const userSnap = await getDoc(userDocRef).catch(() => null);
+
+        const isFollowingBack = followingSet.has(followerUid);
+
+        if (userSnap && userSnap.exists()) {
+          const u = userSnap.data();
+          const name = u.displayName || followerData.followerName || 'Learner';
+          const avatar = u.photoURL || followerData.followerAvatar || '';
+          const cCode = u.countryCode || 'PK';
+          const cFlag = u.countryFlag || '🇵🇰';
+          const nativeLangs = u.nativeLanguages || ['English'];
+          const learningLangs = u.learningLanguages || ['Spanish'];
+          return {
+            uid: followerUid,
+            followerUid,
+            displayName: name,
+            followerDisplayName: name,
+            photoURL: avatar,
+            followerPhotoURL: avatar,
+            countryCode: cCode,
+            followerCountryCode: cCode,
+            countryFlag: cFlag,
+            followerCountryFlag: cFlag,
+            bio: u.bio || '',
+            nativeLanguages: nativeLangs,
+            followerNativeLanguage: nativeLangs[0] || 'English',
+            learningLanguages: learningLangs,
+            followerLearningLanguages: learningLangs,
+            proficiencyLevels: u.proficiencyLevels || {},
+            interests: u.interests || ['Culture', 'Travel'],
+            profileVisibility: u.profileVisibility || 'public',
+            fieldVisibility: u.fieldVisibility || undefined,
+            showOnlineStatus: u.showOnlineStatus !== false,
+            isFollowingBack,
+            followedAt: followerData.createdAt?.toMillis ? followerData.createdAt.toMillis() : Date.now(),
+          };
+        } else {
+          const name = followerData.followerName || 'Learner';
+          const avatar = followerData.followerAvatar || '';
+          return {
+            uid: followerUid,
+            followerUid,
+            displayName: name,
+            followerDisplayName: name,
+            photoURL: avatar,
+            followerPhotoURL: avatar,
+            countryCode: followerData.countryCode || 'PK',
+            followerCountryCode: followerData.countryCode || 'PK',
+            countryFlag: followerData.countryFlag || '🇵🇰',
+            followerCountryFlag: followerData.countryFlag || '🇵🇰',
+            bio: '',
+            nativeLanguages: ['English'],
+            followerNativeLanguage: 'English',
+            learningLanguages: ['Spanish'],
+            followerLearningLanguages: ['Spanish'],
+            proficiencyLevels: {},
+            interests: ['Culture'],
+            profileVisibility: 'public',
+            isFollowingBack,
+            followedAt: followerData.createdAt?.toMillis ? followerData.createdAt.toMillis() : Date.now(),
+          };
+        }
+      })
+    );
+
+    return { items: list, lastDoc };
+  } catch (err) {
+    console.error('Error fetching followers list:', err);
+    return { items: [], lastDoc: null };
+  }
+}
+
+export function subscribeFollowingList(
+  currentUid: string,
+  callback: (following: any[]) => void
+): () => void {
+  if (!currentUid) {
+    callback([]);
+    return () => {};
+  }
+
+  const followingCol = collection(db, 'users', currentUid, 'following');
+  return onSnapshot(
+    followingCol,
+    async snap => {
+      if (snap.empty) {
+        callback([]);
+        return;
+      }
+      const { items } = await fetchFollowingList(currentUid);
+      callback(items);
+    },
+    err => {
+      console.warn('subscribeFollowingList snapshot notice:', err);
+      callback([]);
+    }
+  );
+}
+
+export function subscribeFollowersList(
+  currentUid: string,
+  callback: (followers: any[]) => void
+): () => void {
+  if (!currentUid) {
+    callback([]);
+    return () => {};
+  }
+
+  const followersCol = collection(db, 'users', currentUid, 'followers');
+  return onSnapshot(
+    followersCol,
+    async snap => {
+      if (snap.empty) {
+        callback([]);
+        return;
+      }
+      const { items } = await fetchFollowersList(currentUid);
+      callback(items);
+    },
+    err => {
+      console.warn('subscribeFollowersList snapshot notice:', err);
+      callback([]);
+    }
+  );
+}

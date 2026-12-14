@@ -1,0 +1,851 @@
+# NixTalk — Complete Real-Time Calling, Video, Background Call & Chat Interaction Repair
+
+## ROLE
+
+Act as a Principal Full-Stack Engineer, WebRTC/LiveKit Architect, Firebase Specialist, Real-Time Communication Engineer, and Senior UI/UX Developer.
+
+You are working on the existing application:
+
+**NixTalk — Connect. Speak. Learn.**
+
+Your task is to perform a complete technical audit, identify root causes, and repair the existing calling and chat interaction systems.
+
+This task combines all previously reported calling problems with the newly identified video preview, call minimization, background usage, and chat message interaction bugs.
+
+**This is an existing application. Do not rebuild it from scratch. Do not replace working systems unnecessarily.**
+
+First inspect the actual project architecture and identify whether it uses LiveKit, native WebRTC, or another media transport system.
+
+Do not assume the implementation technology.
+
+All changes must integrate with the existing application, Firebase structure, authentication, messaging, and UI design.
+
+---
+
+# SECTION 1 — COMPLETE LIST OF REPORTED PROBLEMS
+
+The following problems have been observed during testing with two separate authenticated accounts on a laptop and mobile phone.
+
+Treat these as user-reported reproducible issues. Investigate each one individually.
+
+### ISSUE 1 — Voice Call Connects but No Audio Is Heard
+
+- User A initiates a voice call from a laptop.
+- User B accepts on a mobile phone.
+- The call appears active.
+- Audio waveform or frequency animation may move.
+- However, neither participant can hear the other.
+
+Both directions must be investigated:
+
+- Laptop microphone → Mobile speaker.
+- Mobile microphone → Laptop speaker.
+
+A moving waveform does not prove that audio has been transmitted or received.
+
+### ISSUE 2 — Camera Does Not Work When Upgrading a Voice Call
+
+- User A starts a voice call.
+- User B accepts the call.
+- User A presses the camera button.
+- The video does not appear correctly on the recipient's device.
+
+The existing voice call should support a seamless upgrade to video without unnecessary disconnection.
+
+### ISSUE 3 — Mobile Call Acceptance Is Too Slow
+
+When an incoming call arrives on a mobile device, pressing Accept takes too long to establish the actual call.
+
+Investigate incoming event delivery, permissions, signaling, media initialization, and connection establishment.
+
+### ISSUE 4 — Online User Incorrectly Appears Offline
+
+A user can be actively logged into NixTalk, but another user sees Offline on their profile.
+
+The green presence indicator does not appear even though the user is online.
+
+Investigate real-time presence synchronization, multiple sessions, stale data, and disconnect handling.
+
+### ISSUE 5 — Local Camera Preview Is Not Working Correctly
+
+The attached screenshot shows:
+
+- A small preview labeled "You" in the upper-right corner.
+- The preview is dark or does not display the camera image clearly.
+- The central screen displays "Connecting camera feed..."
+- The remote participant's actual live video is not appearing.
+
+The camera may be initialized locally, but the remote video connection is not completing.
+
+Investigate both local and remote camera rendering independently.
+
+### ISSUE 6 — Minimize Button Disconnects the Call
+
+The call interface has a downward-chevron button in the upper-left corner.
+
+Currently, clicking this control can disconnect the call.
+
+This is incorrect behavior.
+
+The button must minimize or collapse the call interface without ending the active call.
+
+### ISSUE 7 — Chat Messages Cannot Be Managed During or After Calls
+
+During or after a call between the laptop and mobile accounts, the user experiences problems interacting with existing chat messages.
+
+For example:
+
+- Clicking a voice message does not provide the expected actions.
+- The user cannot properly delete a message.
+- Other message actions may also stop responding.
+- Normal chat interactions appear blocked or unresponsive.
+
+The messaging system must remain fully functional while a call is active and after it ends.
+
+Investigate possible overlay, pointer-event, z-index, modal, stale-state, event-handler, and call lifecycle conflicts.
+
+---
+
+# SECTION 2 — COMPLETE CALLING ARCHITECTURE AUDIT
+
+Before making changes, inspect:
+
+1. Existing calling components.
+2. Call initiation and acceptance services.
+3. LiveKit or native WebRTC integration.
+4. Firebase signaling documents and listeners.
+5. MediaStream acquisition.
+6. Audio track publication and subscription.
+7. Video track publication and subscription.
+8. Remote audio and video rendering.
+9. Call state management.
+10. Minimize and maximize behavior.
+11. Camera and microphone controls.
+12. Call termination and cleanup.
+13. Browser visibility handling.
+14. Mobile background behavior.
+15. Chat components and message context menus.
+16. Message deletion services.
+17. Message permissions and Firestore rules.
+18. Online presence implementation.
+
+Produce a concise architecture report identifying the relevant files, services, components, data structures, and root causes.
+
+Do not implement a second calling system if the existing system can be repaired.
+
+---
+
+# SECTION 3 — REPAIR TWO-WAY VOICE COMMUNICATION
+
+## Objective
+
+Both participants must be able to hear each other clearly.
+
+### Local Audio
+
+Verify:
+
+- Microphone permission.
+- MediaDevices.getUserMedia.
+- Audio track initialization.
+- Track enabled/muted state.
+- Correct microphone device.
+- Track publication or transmission.
+- Audio resource cleanup.
+
+### Remote Audio
+
+Verify:
+
+- Remote audio track reception.
+- Correct track subscription.
+- Audio element or SDK audio renderer.
+- Correct media attachment.
+- Playback errors.
+- Autoplay restrictions.
+- Mobile browser compatibility.
+- Speaker output and volume state.
+
+### LiveKit-Specific Requirements
+
+If the project uses LiveKit:
+
+- Verify microphone publication.
+- Verify room connection.
+- Verify remote participant subscription.
+- Verify audio track events.
+- Verify local and remote track states.
+- Verify audio playback initialization.
+
+### Native WebRTC Requirements
+
+If the project uses native WebRTC:
+
+- Verify RTCPeerConnection.
+- Verify audio transceivers.
+- Verify SDP offer/answer exchange.
+- Verify ICE candidate exchange.
+- Verify ontrack handling.
+- Verify remote stream attachment.
+
+Do not mix both implementations unnecessarily.
+
+### Success Criteria
+
+- Laptop user hears mobile user.
+- Mobile user hears laptop user.
+- Mute/unmute works.
+- Speaker playback works.
+- Audio continues during camera activation.
+- Audio resources are cleaned up after the call.
+
+---
+
+# SECTION 4 — REPAIR LOCAL AND REMOTE VIDEO
+
+## A. Local Camera Preview
+
+The local camera preview must show the actual user's live camera feed.
+
+Investigate:
+
+- Camera permission.
+- Camera device selection.
+- getUserMedia video initialization.
+- Video track state.
+- Local preview element.
+- srcObject assignment.
+- Video element autoplay and playsInline behavior.
+- Element dimensions and visibility.
+- Camera initialization errors.
+- Mobile front/rear camera compatibility.
+
+The local preview must not remain black when the camera is successfully active.
+
+For mobile browsers, use appropriate inline video playback settings and responsive rendering.
+
+Do not display a fake image or placeholder as a live camera preview.
+
+## B. Remote Camera Feed
+
+The remote participant's actual live camera must be visible.
+
+Verify:
+
+- Video track publication.
+- Remote track subscription.
+- Track event handling.
+- Remote video attachment.
+- Video rendering lifecycle.
+- Stream readiness.
+- Element sizing.
+- Playback errors.
+- Reconnection behavior.
+
+Remove the permanent "Connecting camera feed..." state when the feed has connected.
+
+Provide accurate states:
+
+- Initializing Camera.
+- Connecting Video.
+- Video Connected.
+- Camera Disabled.
+- Permission Denied.
+- Connection Failed.
+- Reconnecting.
+
+Do not leave the user indefinitely waiting without an error or recovery action.
+
+## C. Voice-to-Video Upgrade
+
+When a participant enables their camera during a voice call:
+
+1. Initialize the camera.
+2. Obtain the video track.
+3. Publish or attach the track to the existing call.
+4. Perform the necessary renegotiation or SDK publication.
+5. Notify the remote participant.
+6. Subscribe to the new video track.
+7. Display the remote video.
+8. Preserve the existing audio connection.
+
+The call must not be unnecessarily disconnected or restarted.
+
+If camera initialization fails, preserve the existing voice call.
+
+## D. Video-to-Voice Downgrade
+
+When the camera is disabled:
+
+- Stop or unpublish the video track appropriately.
+- Preserve audio.
+- Update both interfaces.
+- Release camera resources when appropriate.
+- Allow the camera to be re-enabled later.
+
+---
+
+# SECTION 5 — CALL MINIMIZATION AND BACKGROUND USAGE
+
+## Critical Objective
+
+The user must be able to minimize the active call and continue using NixTalk without disconnecting.
+
+The upper-left downward-chevron button must not terminate the call.
+
+### Required Minimize Behavior
+
+When the user presses the minimize button:
+
+- Collapse the full-screen calling interface.
+- Preserve the active call session.
+- Preserve microphone transmission.
+- Preserve remote audio playback.
+- Preserve camera transmission if video is active.
+- Show a compact floating or docked call interface.
+- Show the participant's name.
+- Show call duration.
+- Show microphone mute status.
+- Provide a control to return to the full call screen.
+- Provide a separate explicit End Call button.
+
+Minimization and call termination must be completely separate actions.
+
+### In-App Navigation
+
+While a call is active, users must be able to:
+
+- Open Chats.
+- Open Profiles.
+- Read messages.
+- Send text messages.
+- Play voice messages.
+- Delete permitted messages.
+- Navigate other NixTalk sections.
+- Return to the active call.
+- Continue speaking while using the app, subject to device audio-focus behavior.
+
+The call should remain active when navigating between NixTalk screens.
+
+Do not destroy the active call component or its media session merely because another route or tab is opened.
+
+### Picture-in-Picture
+
+Evaluate browser-supported Picture-in-Picture functionality where appropriate.
+
+For supported browsers:
+
+- Provide a way to enter and exit Picture-in-Picture.
+- Maintain remote video visibility when supported.
+- Keep audio active.
+- Handle Picture-in-Picture exit events.
+- Restore the normal call interface correctly.
+
+If the browser does not support the required Picture-in-Picture mode, use a compact in-app floating call window.
+
+### External Application Switching
+
+The user may want to switch to another mobile application, such as WhatsApp, while continuing a NixTalk call.
+
+Investigate and implement the best supported background behavior for the actual platform.
+
+Requirements:
+
+- Preserve the call session where the browser and operating system allow it.
+- Handle browser visibility changes.
+- Handle audio focus changes.
+- Preserve the session during temporary backgrounding when supported.
+- Recover gracefully when the user returns.
+- Avoid unnecessary call termination.
+
+IMPORTANT PLATFORM LIMITATION:
+
+A normal mobile web application cannot guarantee uninterrupted camera and microphone operation when the browser is backgrounded or the operating system suspends it.
+
+Do not falsely claim that background calling is fully supported on every mobile browser.
+
+Implement standards-based support where available and clearly report any requirement for an installable PWA, native Android/iOS application, or platform-specific background execution support.
+
+Never request unnecessary permissions or bypass operating-system privacy restrictions.
+
+---
+
+# SECTION 6 — REPAIR CHAT MESSAGE INTERACTIONS DURING CALLS
+
+## Objective
+
+Messaging must remain completely functional while calls are active and after they end.
+
+The calling interface must never block unrelated chat message interactions.
+
+### Investigate the Root Cause
+
+Inspect:
+
+- Full-screen call overlays.
+- Floating call components.
+- Modal layers.
+- z-index conflicts.
+- Pointer-events CSS.
+- Event propagation.
+- Click and context-menu handlers.
+- Long-press handlers.
+- Global keyboard and pointer listeners.
+- Route transitions.
+- Message component mounting/unmounting.
+- Stale React state.
+- Active call cleanup.
+- Firestore listeners.
+- Message action permissions.
+
+Determine why message controls stop responding.
+
+Do not assume the problem is caused by CSS alone.
+
+### Required Message Actions
+
+During and after a call, verify that authorized users can:
+
+- Open message action menus.
+- Delete their own messages.
+- Use supported delete-for-everyone functionality.
+- Reply to messages.
+- Copy text.
+- React to messages.
+- Play voice messages.
+- Pause voice messages.
+- Open images and videos.
+- Access attachments.
+- View message details.
+- Use all existing supported message actions.
+
+Preserve the current message action menu and existing feature set.
+
+Do not remove existing functionality or add duplicate menu items.
+
+### Message Deletion
+
+Inspect the existing deletion logic.
+
+Verify:
+
+- Correct sender ownership.
+- Recipient permissions.
+- Message ID resolution.
+- Firestore document update/delete behavior.
+- Real-time synchronization.
+- Deleted-message rendering.
+- Storage cleanup where applicable.
+- Error handling.
+
+If the application supports both deletion for self and deletion for everyone, preserve the distinction.
+
+Do not allow users to delete messages they are not authorized to delete.
+
+### Voice Message Interaction
+
+A voice message must remain independently interactive.
+
+Users must be able to:
+
+- Play.
+- Pause.
+- Seek where supported.
+- Open its action menu.
+- Delete when authorized.
+- Reply if supported.
+- View duration and message status.
+
+Clicking the audio player must not unintentionally trigger the surrounding message action or call overlay.
+
+### Call Overlay Interaction Rules
+
+The minimized call component must not cover or intercept clicks intended for the chat interface.
+
+Use appropriate event boundaries and pointer-event behavior.
+
+The user must be able to interact with the chat normally while the minimized call remains visible.
+
+---
+
+# SECTION 7 — MOBILE CALL ACCEPTANCE AND PERFORMANCE
+
+Improve the incoming call experience.
+
+Measure:
+
+1. Incoming event received.
+2. Incoming call UI displayed.
+3. Accept button pressed.
+4. Media permission verified.
+5. Local audio initialized.
+6. Signaling completed.
+7. Remote participant connected.
+8. First remote audio received.
+9. First remote audio playback started.
+
+Optimize unnecessary sequential operations and duplicate initialization.
+
+Prevent:
+
+- Duplicate call sessions.
+- Duplicate room connections.
+- Duplicate PeerConnections.
+- Repeated permission requests.
+- Stale signaling listeners.
+- Excessive Firestore reads.
+- Unnecessary media reinitialization.
+
+Show accurate call states:
+
+- Incoming Call.
+- Accepting.
+- Connecting.
+- Connected.
+- Reconnecting.
+- Failed.
+- Ended.
+
+Do not display Connected merely because the Accept button was pressed.
+
+---
+
+# SECTION 8 — REPAIR ONLINE/OFFLINE PRESENCE
+
+## Reported Problem
+
+User A is actively online, but User B sees User A as Offline.
+
+The green status dot does not appear despite an active session.
+
+### Requirements
+
+Audit the existing presence infrastructure.
+
+Implement reliable session-aware presence.
+
+Support:
+
+- Login.
+- Logout.
+- Page refresh.
+- Browser visibility changes.
+- Network loss.
+- Reconnection.
+- Multiple browser tabs.
+- Multiple devices.
+- Stale session cleanup.
+
+A user with at least one valid active session should be represented according to the application's online-presence policy.
+
+Logging out from one device must not mark the user Offline if another valid session remains active.
+
+Update presence consistently across:
+
+- Chat headers.
+- User profiles.
+- Conversation lists.
+- User search results.
+- Existing profile previews.
+
+Use the current Firebase infrastructure wherever possible.
+
+If Firebase Realtime Database presence with Firestore synchronization is appropriate, evaluate it before implementing.
+
+Respect existing privacy settings.
+
+Keep online presence separate from call availability.
+
+An online user is not necessarily available for a call.
+
+---
+
+# SECTION 9 — CALL STATE AND RESOURCE MANAGEMENT
+
+Establish reliable lifecycle handling.
+
+### Call Initialization
+
+- Create one valid call session.
+- Acquire required media.
+- Initialize the media connection.
+- Subscribe to connection events.
+- Synchronize the call state.
+
+### During the Call
+
+- Handle mute/unmute.
+- Handle camera on/off.
+- Handle video upgrade/downgrade.
+- Handle minimize/maximize.
+- Handle in-app navigation.
+- Handle background/foreground transitions.
+- Handle temporary network interruption.
+
+### Call Termination
+
+When the user explicitly ends a call:
+
+- Stop local microphone tracks.
+- Stop camera tracks.
+- Unpublish tracks where applicable.
+- Disconnect the appropriate session.
+- Remove listeners.
+- Clear timers.
+- Release media resources.
+- Update the call record.
+- Restore the chat interface.
+- Ensure the user can immediately interact with messages.
+
+Do not run call cleanup during ordinary minimization, navigation, or component re-rendering.
+
+Avoid global cleanup functions that accidentally terminate unrelated active media sessions.
+
+---
+
+# SECTION 10 — SECURITY AND DATA INTEGRITY
+
+Preserve existing authentication and Firebase security.
+
+Ensure:
+
+- Only authorized participants can join a call.
+- Call tokens are generated securely.
+- Secrets are never exposed in frontend code.
+- Only authorized users can modify call state.
+- Users cannot delete other users' messages without permission.
+- Presence updates are tied to authenticated identity.
+- Media access follows existing authorization rules.
+- No private call or message content is written into diagnostic logs.
+
+Do not weaken Firestore Security Rules to make features appear functional.
+
+---
+
+# SECTION 11 — REQUIRED TESTING
+
+Use two separate authenticated accounts.
+
+Test on a real laptop and mobile device whenever available.
+
+## Test A — Laptop to Mobile Voice Call
+
+- Initiate a voice call from laptop.
+- Accept on mobile.
+- Verify two-way audio.
+- Mute and unmute both participants.
+- Minimize the call.
+- Navigate NixTalk.
+- Send and receive messages.
+- End the call.
+
+## Test B — Mobile to Laptop Voice Call
+
+Repeat the complete test with mobile initiating the call.
+
+## Test C — Camera Preview
+
+- Start a video call.
+- Verify local camera preview on laptop.
+- Verify local camera preview on mobile.
+- Verify laptop receives mobile video.
+- Verify mobile receives laptop video.
+- Verify both previews display actual live camera feeds.
+
+## Test D — Voice-to-Video Upgrade
+
+- Start voice call.
+- Enable camera on laptop.
+- Verify remote video on mobile.
+- Enable camera on mobile.
+- Verify remote video on laptop.
+- Disable and re-enable cameras.
+- Confirm audio remains active.
+
+## Test E — Minimize Call
+
+- Start a call.
+- Press the upper-left minimize button.
+- Verify the call does not disconnect.
+- Verify a compact call interface appears.
+- Navigate to Chats.
+- Open a profile.
+- Send messages.
+- Return to the call.
+- Maximize the call.
+- End the call using the explicit End Call control.
+
+## Test F — Background Behavior
+
+Where supported:
+
+- Minimize NixTalk.
+- Switch to another application.
+- Return to NixTalk.
+- Verify the session recovers.
+- Verify audio and video states.
+- Document platform-specific limitations.
+
+## Test G — Chat Actions During Active Call
+
+- Start a call.
+- Minimize it.
+- Open an existing conversation.
+- Open message action menus.
+- Delete an authorized message.
+- Play a voice message.
+- Reply to a message.
+- Open attachments.
+- Verify all actions work.
+
+## Test H — Chat Actions After Call
+
+- End the call.
+- Return to the conversation.
+- Delete an authorized message.
+- Play a voice message.
+- Verify message status.
+- Verify there are no blocked interactions or stale overlays.
+
+## Test I — Presence
+
+- Log in on laptop.
+- View the profile from mobile.
+- Verify Online appears.
+- Log in on multiple devices.
+- Log out from one device.
+- Verify remaining session stays Online.
+- Log out from all devices.
+- Verify eventual Offline state.
+
+## Test J — Failure Scenarios
+
+Test:
+
+- Microphone denied.
+- Camera denied.
+- Network interruption.
+- Browser autoplay restriction.
+- Camera already in use.
+- Microphone already in use.
+- Duplicate accept attempts.
+- Call cancellation.
+- Unexpected disconnection.
+- Mobile background suspension.
+- Reconnection.
+
+---
+
+# SECTION 12 — NON-NEGOTIABLE ENGINEERING RULES
+
+1. Do not rebuild NixTalk.
+2. Do not replace the existing calling architecture without a justified technical reason.
+3. Do not introduce duplicate media systems.
+4. Do not simulate successful audio or video connections.
+5. Do not use waveform animations as proof of successful communication.
+6. Do not use static images as live camera previews.
+7. Do not terminate calls when minimizing.
+8. Do not terminate calls when navigating within NixTalk.
+9. Do not block chat interactions with call overlays.
+10. Do not break existing message deletion permissions.
+11. Do not break existing message action menus.
+12. Do not destroy active media sessions during ordinary component cleanup.
+13. Do not create duplicate listeners or active call sessions.
+14. Do not weaken Firebase security.
+15. Do not expose secrets.
+16. Preserve existing authentication, messaging, voice rooms, profiles, and other working functionality.
+17. Do not claim a feature is working without verification.
+18. Do not claim background calling is universally supported when the platform does not permit it.
+19. Do not use mock data for production functionality.
+20. Keep the existing NixTalk visual identity and responsive layout.
+
+---
+
+# SECTION 13 — IMPLEMENTATION WORKFLOW
+
+## Step 1: Audit
+
+Inspect the complete existing calling, messaging, presence, and media architecture.
+
+Identify the actual implementation technology and relevant files.
+
+## Step 2: Root Cause Report
+
+For every reported issue, provide:
+
+- Current behavior.
+- Confirmed root cause.
+- Relevant file/component/service.
+- Required frontend changes.
+- Required backend changes.
+- Security implications.
+
+Clearly distinguish confirmed root causes from hypotheses.
+
+## Step 3: Repair in Priority Order
+
+Implement in this order:
+
+1. Two-way voice communication.
+2. Local and remote camera rendering.
+3. Voice-to-video upgrade.
+4. Mobile call acceptance performance.
+5. Minimize without disconnecting.
+6. In-app navigation and supported background calling.
+7. Chat message actions during and after calls.
+8. Online/offline presence synchronization.
+9. Call lifecycle and resource cleanup.
+10. Cross-device regression testing.
+
+## Step 4: Validate
+
+Run:
+
+- TypeScript checks.
+- Production build.
+- Relevant unit tests.
+- Integration tests.
+- Firebase security-rule tests.
+- Media and calling tests.
+- Cross-device manual tests where possible.
+
+Do not claim real-device testing was completed if only code-level tests were performed.
+
+## Step 5: Final Report
+
+Provide:
+
+- Architecture identified.
+- Root causes.
+- Files modified.
+- Frontend changes.
+- Backend changes.
+- Firebase changes.
+- Media/signaling changes.
+- Security changes.
+- Tests actually executed.
+- Test results.
+- Remaining limitations.
+- Deployment requirements.
+
+---
+
+# FINAL SUCCESS CRITERIA
+
+The implementation is complete only when:
+
+- Both users can hear each other during voice calls.
+- Both users can see actual live camera feeds during video calls.
+- Local camera previews work correctly.
+- Voice calls upgrade to video without unnecessary disconnection.
+- Mobile call acceptance is responsive.
+- Online users are correctly displayed as Online.
+- Minimizing the call does not disconnect it.
+- Users can navigate NixTalk while continuing a supported active call.
+- Supported Picture-in-Picture or compact call behavior works.
+- Chat messages remain manageable during and after calls.
+- Authorized users can delete messages and use existing message actions.
+- Ending a call releases media resources correctly.
+- Existing NixTalk functionality remains intact.
+
+**START BY AUDITING THE EXISTING PROJECT. DO NOT MAKE SUPERFICIAL UI CHANGES. IDENTIFY THE ACTUAL ROOT CAUSES, IMPLEMENT COMPLETE FRONTEND AND BACKEND FIXES, AND VERIFY EACH SUCCESS CRITERION.**

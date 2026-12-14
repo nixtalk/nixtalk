@@ -1,0 +1,990 @@
+# MASTER IMPLEMENTATION PROMPT 06 — COMPLETE ALL REMAINING NixTalk ENGLISH LEARNING WORK
+
+You are the lead software architect, senior React/TypeScript developer, AI learning-system engineer, QA engineer and security specialist responsible for completing the existing NixTalk English Learning Platform.
+
+Your task is to finish ALL remaining English-learning development work in the existing NixTalk project.
+
+This is a continuation of an existing, substantially developed application. You must inspect the current codebase, understand what has already been implemented, preserve all completed work and build the remaining features on top of the existing architecture.
+
+**IMPORTANT: Do not rebuild the application from scratch. Do not replace existing working systems. Do not remove existing functionality.**
+
+The objective is to bring NixTalk's English-learning system to a complete, integrated, tested and production-ready state.
+
+---
+
+# PART 1 — EXISTING PROJECT STATUS
+
+The following work has already been completed according to previous implementation reports.
+
+## 1. English Academy
+
+- 20 Grammar Modules.
+- 232 Grammar Topics.
+- Three learning levels:
+  - Beginner A1–A2
+  - Intermediate B1–B2
+  - Advanced C1–C2
+- Grammar lessons with explanations, examples, exercises, quizzes and feedback.
+- Existing Academy navigation and lesson architecture.
+
+## 2. Interactive Learning System
+
+- Interactive exercises.
+- Multiple-choice questions.
+- Fill-in-the-blank exercises.
+- Sentence correction.
+- Sentence building.
+- Smart quizzes.
+- Hints and answer feedback.
+- Adaptive learning recommendations.
+- Weak-topic identification.
+- Vocabulary notebook.
+- SM-2 spaced repetition.
+- Speaking practice.
+- Writing evaluation.
+- Grammar drills.
+
+## 3. Complete 30-Day English Programme
+
+- 30 days.
+- Three learning levels.
+- 90 level-specific lessons.
+- All days accessible.
+- Reading passages.
+- Dialogues.
+- Listening activities.
+- Speaking activities.
+- Writing activities.
+- Interactive exercises.
+- Quizzes and comprehension questions.
+
+## 4. Personal AI English Teacher
+
+- Auto mode.
+- Explain mode.
+- Practise mode.
+- Conversation mode.
+- Grammar mode.
+- Writing mode.
+- Vocabulary mode.
+- Revision mode.
+- Evidence-based learning memory.
+- Personalised daily study plans.
+- Context-aware follow-up exercises.
+- Adaptive difficulty recommendations.
+- Academy deep links.
+
+## 5. Existing Technical Architecture
+
+Preserve and reuse:
+
+- Firebase Authentication.
+- Firestore.
+- Existing user-scoped learning collections.
+- Existing learningService.ts.
+- Existing English Academy curriculum and service.
+- interactivePracticeEngine.ts.
+- adaptiveLearningEngine.ts.
+- personalTeacherEngine.ts.
+- companionMemory.ts.
+- WritingEvaluator.tsx.
+- SpeakingPracticeWidget.tsx.
+- TranslationBlock.tsx.
+- translationService.ts.
+- LearnPracticeHub.tsx.
+- LearnProgressView.tsx.
+- DailyPlanView.tsx.
+- ThirtyDayLessonView.tsx.
+- LearnScreen.tsx.
+- Existing AI Coach streaming, memory and conversation systems.
+
+These are existing systems, not replacement targets.
+
+---
+
+# PART 2 — EXECUTION RULES
+
+Before making changes:
+
+1. Inspect the current project structure.
+2. Read the relevant existing files.
+3. Identify which features are genuinely complete, partially complete or missing.
+4. Check existing tests and data structures.
+5. Create an implementation plan based on the actual code.
+6. Do not assume that an earlier implementation report guarantees the current code is correct.
+
+For every feature:
+
+- Reuse existing components and services.
+- Avoid duplicate Firestore collections.
+- Avoid duplicate learning engines.
+- Avoid duplicate progress calculations.
+- Maintain backward compatibility with existing learner records.
+- Preserve user-specific data.
+- Maintain responsive mobile-first design.
+- Keep Windows desktop support.
+- Use existing configured AI services.
+- Do not introduce paid APIs or services without explicit approval.
+- Never expose Gemini API keys in frontend code.
+- Do not fabricate learning results, scores or completed activities.
+
+Execute the work in controlled stages. Do not stop after writing a plan. Implement the work, test it, fix issues and continue to the next stage.
+
+If a stage cannot be completed because credentials, a physical device or external access are unavailable, implement everything possible and clearly document the exact limitation. Never claim an unperformed test passed.
+
+---
+
+# PART 3 — UNIFIED LEARNING PROGRESS DASHBOARD
+
+Create a comprehensive unified learning dashboard.
+
+The learner should be able to understand their entire English-learning journey from one place.
+
+## A. Overall Learning Overview
+
+Display:
+
+- Total lessons completed.
+- Total grammar topics completed.
+- Grammar module progress.
+- 30-Day Programme progress.
+- Total vocabulary saved.
+- Vocabulary learned or reviewed.
+- Vocabulary due for review.
+- Total quizzes attempted.
+- Average quiz score, calculated from a clearly defined set of valid attempts.
+- Best quiz score.
+- Recent learning activity.
+- Learning streak, only if supported by genuine dated activity records.
+- Current learning level selected by the learner.
+
+Do not mix unrelated metrics or double-count activities.
+
+## B. Skill-by-Skill Progress
+
+Create separate progress sections for:
+
+1. Grammar.
+2. Vocabulary.
+3. Speaking.
+4. Listening.
+5. Reading.
+6. Writing.
+7. Interactive Practice.
+8. 30-Day Programme.
+9. AI Teacher learning activity, where measurable.
+
+For each skill show:
+
+- Completed activities.
+- Total available activities, where known.
+- Actual completion percentage.
+- Recent performance.
+- Areas requiring revision.
+- Recommended next activity.
+
+If reliable data is unavailable, show "Not enough learning data yet" instead of inventing a result.
+
+## C. Quiz and Test History
+
+Provide:
+
+- Quiz name.
+- Date.
+- Topic or module.
+- Score.
+- Number of correct answers.
+- Number of incorrect answers.
+- Best score.
+- Latest score.
+- Previous attempts.
+
+Allow learners to open relevant revision activities.
+
+## D. Strengths and Weaknesses
+
+Use the existing adaptiveLearningEngine.ts and real learner evidence.
+
+Display:
+
+- Strong topics.
+- Repeated mistakes.
+- Topics needing revision.
+- Vocabulary due for review.
+- Areas showing improvement.
+- Suggested next lessons.
+
+Do not identify a learner as weak because of one incorrect answer.
+
+Do not claim mastery based solely on activity volume.
+
+## E. Personal Recommendations
+
+Provide actionable recommendations such as:
+
+- Revise a particular grammar topic.
+- Review due vocabulary.
+- Complete the next 30-Day Programme lesson.
+- Practise sentence correction.
+- Complete a speaking activity.
+- Improve a writing skill.
+
+Every recommendation must link to a real existing destination.
+
+## F. Dashboard UX
+
+Create:
+
+- Clear progress cards.
+- Skill progress visualisations.
+- Recent activity timeline.
+- Quiz history.
+- Recommendation section.
+- Empty states.
+- Loading states.
+- Error states.
+- Refresh behaviour.
+
+Use mobile-friendly layouts and avoid overwhelming the learner with too many charts.
+
+Reuse LearnProgressView.tsx and existing progress utilities wherever appropriate.
+
+## G. Data Integrity
+
+Use existing collections where possible:
+
+- courseProgress.
+- testAttempts.
+- quizResults.
+- vocabulary_wishlist.
+- writingEvaluations.
+- learning_sessions.
+- coachConversations.
+- Existing daily plan and memory records.
+
+Define one consistent aggregation approach.
+
+Avoid creating a second competing progress system.
+
+Maintain authenticated user isolation.
+
+---
+
+# PART 4 — COMPLETE STANDALONE ENGLISH SKILL COURSES
+
+The existing 30-Day Programme includes skill activities. However, each standalone Academy destination must also offer a meaningful independent learning experience.
+
+Audit the five skill destinations and complete any missing content.
+
+Every standalone course must support all three levels:
+
+- Beginner A1–A2.
+- Intermediate B1–B2.
+- Advanced C1–C2.
+
+The learner must be able to select their level without losing previous progress.
+
+## A. Vocabulary Builder
+
+Create a complete structured vocabulary learning system.
+
+Include categories such as:
+
+- Everyday English.
+- Home and Family.
+- Food and Cooking.
+- Shopping.
+- Travel and Transport.
+- Education.
+- Work and Business.
+- Technology.
+- Health and Lifestyle.
+- Emotions and Feelings.
+- Relationships.
+- Environment.
+- Society and Culture.
+- Common Verbs.
+- Adjectives.
+- Adverbs.
+- Phrasal Verbs.
+- Idioms.
+- Collocations.
+- Advanced Vocabulary.
+
+Each vocabulary entry should include:
+
+- Word.
+- Pronunciation.
+- Part of speech.
+- Meaning.
+- Explanation.
+- Example sentence.
+- Common collocations.
+- Synonyms where appropriate.
+- Antonyms where appropriate.
+- Common mistakes.
+- Practical usage.
+- Difficulty level.
+- Example dialogue where useful.
+
+Integrate with the existing vocabulary notebook and SM-2 review system.
+
+Learners should be able to:
+
+- Save words.
+- Mark words as learned.
+- Practise meanings.
+- Complete spelling exercises.
+- Complete sentence exercises.
+- Practise pronunciation.
+- Review due vocabulary.
+
+Avoid duplicate saved entries.
+
+## B. Speaking Course
+
+Create a progressive speaking curriculum.
+
+Include:
+
+- Basic introductions.
+- Everyday conversations.
+- Asking and answering questions.
+- Describing people and places.
+- Expressing opinions.
+- Explaining experiences.
+- Telephone conversations.
+- Workplace communication.
+- Travel conversations.
+- Social conversations.
+- Fluency development.
+- Pronunciation.
+- Sentence formation.
+- Conversation confidence.
+- Advanced discussions.
+
+Each lesson should include:
+
+- Learning objectives.
+- Useful expressions.
+- Example dialogues.
+- Speaking prompts.
+- Guided practice.
+- Common mistakes.
+- Feedback.
+- A practical speaking challenge.
+
+Reuse SpeakingPracticeWidget.tsx and existing browser speech capabilities.
+
+Do not fabricate pronunciation scores if speech evaluation is unavailable.
+
+## C. Listening Course
+
+Create a progressive listening curriculum.
+
+Include:
+
+- Common words and expressions.
+- Everyday conversations.
+- Questions and answers.
+- Directions.
+- Shopping conversations.
+- Travel announcements.
+- Workplace discussions.
+- Short stories.
+- Interviews.
+- Longer conversations.
+- Advanced listening comprehension.
+
+Each lesson should include:
+
+- Learning objectives.
+- Listening material or a suitable audio-generation/playback method supported by the existing application.
+- Transcript.
+- Vocabulary.
+- Comprehension questions.
+- Answer explanations.
+- Difficulty level.
+- Revision exercises.
+
+If real audio generation is unavailable, provide high-quality listening scripts and use supported browser text-to-speech where appropriate.
+
+Clearly distinguish generated speech from professionally recorded audio.
+
+## D. Reading Course
+
+Create a progressive reading curriculum.
+
+Include:
+
+- Basic sentences.
+- Short paragraphs.
+- Everyday notices.
+- Messages and emails.
+- Short stories.
+- News-style passages.
+- Descriptive texts.
+- Informational passages.
+- Longer articles.
+- Advanced reading comprehension.
+
+Each lesson should include:
+
+- Reading objectives.
+- A complete passage.
+- Vocabulary explanations.
+- Comprehension questions.
+- Main idea identification.
+- Detail identification.
+- Inference exercises.
+- Answer explanations.
+- Reading strategies.
+- Level-appropriate difficulty.
+
+Do not use empty placeholder lessons.
+
+## E. Writing Course
+
+Create a progressive writing curriculum.
+
+Include:
+
+- Sentence formation.
+- Correct grammar.
+- Punctuation.
+- Sentence expansion.
+- Paragraph writing.
+- Descriptive writing.
+- Personal messages.
+- Emails.
+- Letters.
+- Applications.
+- Workplace writing.
+- Story writing.
+- Opinion writing.
+- Reports.
+- Essays.
+- Advanced writing structure.
+
+Each lesson should include:
+
+- Learning objectives.
+- Writing explanation.
+- Examples.
+- Writing task.
+- Guided structure.
+- Checklist.
+- Model answer.
+- Common mistakes.
+- Feedback.
+- Improvement suggestions.
+
+Reuse WritingEvaluator.tsx.
+
+AI writing feedback must be educational and must not claim to be an official IELTS or PTE score.
+
+## F. Course Quality Requirements
+
+All standalone skill courses must:
+
+- Contain genuine instructional content.
+- Have three distinct level variations.
+- Include exercises and answer validation.
+- Include explanations for incorrect answers.
+- Save genuine learner progress.
+- Link to relevant vocabulary and grammar lessons.
+- Work with the Personal AI Teacher.
+- Support explanation-language translation.
+- Use existing learning collections where possible.
+
+Do not create hundreds of empty lesson cards simply to make a course look complete.
+
+Prioritise meaningful content over inflated lesson counts.
+
+---
+
+# PART 5 — FULL AI TEACHER AND COURSE INTEGRATION
+
+Review all learning destinations and ensure the Personal AI Teacher can work with them.
+
+The AI Teacher should understand:
+
+- Grammar progress.
+- Vocabulary history.
+- Speaking activities.
+- Listening activities.
+- Reading activities.
+- Writing submissions.
+- 30-Day Programme progress.
+- Quiz attempts.
+- Mistake history.
+- Mastered topics.
+- Current study plan.
+
+The learner should be able to ask:
+
+- Explain this lesson.
+- Give me more examples.
+- Test my understanding.
+- Make the exercise harder.
+- Explain why my answer is wrong.
+- Help me improve my writing.
+- Practise a conversation.
+- Revise my weak topics.
+- Give me vocabulary for today's lesson.
+- Create a revision plan.
+
+Recommendations must link to actual Academy destinations.
+
+Preserve all existing AI Coach modes and conversation history.
+
+Do not create a separate competing chatbot.
+
+---
+
+# PART 6 — TRANSLATION AND LANGUAGE EXPERIENCE
+
+Preserve the distinction between:
+
+1. Target Practice Language.
+2. Explanation and Support Language.
+
+English remains the language being learned.
+
+The learner may choose an explanation language supported by the existing translation service.
+
+Ensure:
+
+- Original English content remains visible.
+- Translation appears inline below the original.
+- Translation can be shown or hidden.
+- Translation does not replace original lesson content.
+- Translation works in grammar, vocabulary, speaking, listening, reading, writing and 30-Day lessons.
+- Errors are handled gracefully.
+- Existing translation caching and services are reused.
+
+Do not create unnecessary popups or force the learner into a separate translation screen.
+
+---
+
+# PART 7 — REAL-WORLD END-TO-END TESTING
+
+This stage is mandatory.
+
+Unit tests and successful builds are not sufficient proof that the application works in a real browser or on Android.
+
+## A. Browser Testing
+
+Where a browser or application preview is available, test the actual running application.
+
+Test:
+
+- Login and authentication.
+- Opening Learn.
+- Switching between AI Coach and Academy.
+- Opening all eight Academy destinations.
+- Opening grammar modules.
+- Opening grammar lessons.
+- Switching learning levels.
+- Opening all 30 programme days.
+- Completing a lesson.
+- Answering exercises.
+- Checking feedback.
+- Retrying quizzes.
+- Saving vocabulary.
+- Reviewing due vocabulary.
+- WritingEvaluator.
+- SpeakingPracticeWidget.
+- Translation show/hide.
+- Daily study plans.
+- AI Teacher conversation history.
+- AI Teacher follow-up exercise evaluation.
+- Unified progress dashboard.
+- Progress persistence after page refresh.
+
+Test both successful and failed interactions.
+
+## B. Firebase Testing
+
+Where credentials and emulator configuration are available:
+
+- Verify authenticated reads.
+- Verify authenticated writes.
+- Verify user-specific progress.
+- Verify vocabulary isolation.
+- Verify coach memory isolation.
+- Verify daily plan isolation.
+- Verify quiz history isolation.
+- Verify that one account cannot access another account's learning data.
+
+Run Firebase emulator tests where possible.
+
+Do not claim security rules have been verified if the emulator was not running.
+
+## C. Android Testing
+
+Test on an actual Android device if one is available.
+
+Check:
+
+- Navigation.
+- Screen responsiveness.
+- Buttons and touch targets.
+- Lesson scrolling.
+- Exercise interactions.
+- Translation.
+- Audio playback.
+- Microphone permissions.
+- Speech recognition.
+- Speaking practice.
+- Keyboard behaviour.
+- Writing editor.
+- Dashboard layouts.
+- Performance.
+
+If no physical Android device is available, use an Android emulator or mobile browser viewport where possible and clearly state which one was tested.
+
+Do not claim physical-device testing without a physical device.
+
+## D. Browser Compatibility
+
+Test supported browsers where possible:
+
+- Chrome desktop.
+- Chrome Android.
+- Edge desktop.
+
+Check browser-dependent speech features and provide graceful fallbacks.
+
+## E. Testing Report
+
+For every test, record:
+
+- Feature.
+- Test method.
+- Expected result.
+- Actual result.
+- Pass/fail.
+- Error details.
+- Fix applied.
+
+Separate unit tests, integration tests, browser tests, emulator tests and physical-device tests.
+
+---
+
+# PART 8 — SECURITY AND PRIVACY AUDIT
+
+Perform a serious security review of the existing learning system.
+
+Inspect:
+
+- Firebase Authentication.
+- Firestore security rules.
+- Server-side endpoint authentication.
+- User ID validation.
+- Cross-user data access.
+- Coach memory access.
+- Daily plan access.
+- Vocabulary access.
+- Writing submission access.
+- Quiz history access.
+- Gemini API key handling.
+- Input validation.
+- Server-side authorization.
+- Error messages.
+- Sensitive data exposure.
+
+Requirements:
+
+1. Never trust a client-supplied UID as authentication.
+2. Use verified authenticated identity on protected server endpoints.
+3. Enforce owner-only access to user-specific records.
+4. Validate all AI-generated recommended actions.
+5. Prevent invalid topic IDs and lesson numbers.
+6. Avoid exposing private learner records.
+7. Do not log sensitive user content unnecessarily.
+8. Avoid returning internal server secrets in errors.
+9. Add appropriate request validation and rate limiting where supported by the existing architecture.
+10. Preserve existing working security rules unless a verified issue requires a correction.
+
+Run security-related tests where possible.
+
+Do not weaken Firestore rules to make tests pass.
+
+---
+
+# PART 9 — PERFORMANCE AND RELIABILITY
+
+Inspect and improve:
+
+- Initial Learn screen loading.
+- Large curriculum imports.
+- Lesson loading.
+- Vocabulary loading.
+- Dashboard aggregation.
+- Firestore queries.
+- Duplicate listeners.
+- Unnecessary component re-renders.
+- AI streaming.
+- Network interruptions.
+- Retry behaviour.
+- Stale progress.
+- Quiz submission duplication.
+- Memory persistence.
+- Mobile scrolling.
+- Large lesson content.
+- Error handling.
+
+Use lazy loading or batching where appropriate.
+
+Avoid loading all course content unnecessarily when a learner opens Learn.
+
+Ensure:
+
+- No duplicate progress submissions.
+- No duplicate vocabulary saves.
+- No stale quiz scores.
+- No incorrect completion state.
+- No memory corruption.
+- No unhandled promise rejections.
+- Proper cleanup of listeners and requests.
+- Clear loading and retry states.
+
+Do not sacrifice content quality or existing features for performance improvements.
+
+---
+
+# PART 10 — IELTS AND PTE PREPARATION: SEPARATE PROGRAMME
+
+After the General English platform is complete, stable and tested, implement a separate exam preparation area.
+
+Do not mix exam preparation into the General English curriculum.
+
+Create three separate preparation tracks:
+
+1. IELTS Academic.
+2. IELTS General Training.
+3. PTE Academic.
+
+Before implementation, verify current exam formats, task types, timing and scoring from official sources:
+
+- IELTS official website.
+- British Council.
+- IDP IELTS.
+- Pearson PTE official website.
+
+Use the current official information available at implementation time.
+
+## IELTS Preparation
+
+Create separate Academic and General Training tracks.
+
+Include the appropriate:
+
+- Listening preparation.
+- Reading preparation.
+- Writing preparation.
+- Speaking preparation.
+- Task-specific practice.
+- Timed practice.
+- Model responses.
+- Explanations.
+- Performance history.
+- Personalised revision.
+
+Respect differences between IELTS Academic and General Training.
+
+## PTE Academic Preparation
+
+Include:
+
+- Speaking and Writing.
+- Reading.
+- Listening.
+- Current task types.
+- Timed exercises.
+- Practice tests.
+- Feedback.
+- Revision.
+- Performance history.
+
+Use the current official PTE task formats rather than outdated question structures.
+
+## Exam Scoring and AI Limitations
+
+Never claim AI-generated scores are official exam scores.
+
+Clearly label AI assessment as an estimated practice result.
+
+Do not invent official score conversions.
+
+Keep official scoring information separate from AI practice feedback.
+
+Do not make unsupported claims that learners will achieve a particular exam score.
+
+## Exam Programme Integration
+
+Connect exam preparation to the Personal AI Teacher and unified progress system without mixing exam scores with General English proficiency.
+
+Keep exam progress separate from General English progress while allowing learners to view both.
+
+If official exam information cannot be verified, document the missing information instead of guessing.
+
+---
+
+# PART 11 — FINAL TESTING AND REGRESSION
+
+After implementation, run:
+
+- npx vitest run
+- npx tsc --noEmit
+- npm run lint
+- npm run build
+
+Use the actual project scripts if the names differ.
+
+Add tests for all newly implemented features.
+
+Run existing relevant tests again.
+
+Verify that previous features remain functional:
+
+- 232 grammar topics.
+- 90 30-Day Programme lessons.
+- All three learning levels.
+- Interactive exercises.
+- Quiz attempts.
+- Vocabulary notebook.
+- SM-2 review.
+- WritingEvaluator.
+- SpeakingPracticeWidget.
+- Translation.
+- AI Coach.
+- Personal AI Teacher.
+- Daily plans.
+- Learning memory.
+- Firebase user isolation.
+- Existing messaging and calling functionality.
+
+Do not make unrelated changes to:
+
+- Messaging.
+- Voice and video calls.
+- LiveKit.
+- Cloudinary.
+- Presence.
+- Chat delivery indicators.
+- Other existing NixTalk systems.
+
+Fix regressions before declaring completion.
+
+---
+
+# PART 12 — FINAL ACCEPTANCE CRITERIA
+
+The work is complete only when:
+
+1. The unified progress dashboard uses genuine learner records.
+2. All standalone English skill destinations have meaningful complete learning experiences.
+3. All three CEFR levels are supported.
+4. The Personal AI Teacher works with all relevant learning destinations.
+5. Translation is consistent across the learning experience.
+6. Learning progress persists correctly.
+7. User data remains isolated.
+8. Browser testing is performed where available.
+9. Android testing is performed where available.
+10. Security issues identified during the audit are resolved.
+11. Performance and reliability issues identified during the audit are resolved.
+12. IELTS Academic, IELTS General Training and PTE Academic have separate preparation areas based on verified current exam information.
+13. Existing NixTalk functionality remains intact.
+14. TypeScript, lint, tests and production build pass.
+15. All limitations are honestly disclosed.
+
+If an external dependency prevents an acceptance criterion from being verified, do not falsely mark it complete. Implement what is possible and identify exactly what remains externally blocked.
+
+---
+
+# PART 13 — FINAL IMPLEMENTATION REPORT
+
+When all stages are complete, provide one comprehensive report containing:
+
+## 1. Executive Summary
+What was completed and the actual final status.
+
+## 2. Unified Dashboard
+All features, data sources, metrics and progress calculations.
+
+## 3. Standalone Courses
+For each skill:
+- Vocabulary.
+- Speaking.
+- Listening.
+- Reading.
+- Writing.
+
+Report actual lesson counts, levels, exercises and features.
+
+## 4. AI Teacher Integration
+Explain which learning systems it can access and how recommendations work.
+
+## 5. Translation
+Report supported languages, inline behaviour and tested destinations.
+
+## 6. IELTS and PTE
+Report separate programmes, verified official sources, implemented content and limitations.
+
+## 7. Security
+Report issues found, fixes made and security tests performed.
+
+## 8. Performance
+Report improvements and any remaining bottlenecks.
+
+## 9. Files Created
+List every new file.
+
+## 10. Files Modified
+List every modified file and explain why.
+
+## 11. Firebase Changes
+List changed collections, fields, queries and rules, if any.
+
+## 12. Exact Test Results
+Report:
+- Total test files.
+- Passed tests.
+- Failed tests.
+- Skipped tests.
+- TypeScript.
+- Lint.
+- Production build.
+- Browser testing.
+- Android testing.
+- Firebase emulator testing.
+
+## 13. Known Limitations
+List anything that remains incomplete or unverified.
+
+## 14. Final Acceptance Checklist
+Mark every criterion:
+- COMPLETE — implemented and verified.
+- IMPLEMENTED — built but not fully verified.
+- BLOCKED — external requirement unavailable.
+- INCOMPLETE — work remains.
+
+Do not use the word COMPLETE for an untested feature merely because the code compiles.
+
+---
+
+# FINAL INSTRUCTION
+
+Take ownership of the complete implementation.
+
+Do not merely provide recommendations or a development plan.
+
+Inspect the existing project, implement the missing work, integrate the systems, test the changes, fix failures and continue through every stage.
+
+Work in controlled batches to maintain code quality. Do not generate low-quality placeholder content to inflate completion numbers.
+
+Preserve all previously completed NixTalk features and all existing learner data.
+
+**Our final objective is a complete, reliable, mobile-friendly English-learning platform inside NixTalk, with a personal AI English Teacher, a complete General English curriculum, standalone skill courses, genuine progress tracking, and separate IELTS and PTE preparation programmes.**
