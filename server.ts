@@ -7009,6 +7009,13 @@ Rules:
         return res.status(503).json({ error: 'Rewards database unavailable.' });
       }
 
+      if (adminFirestoreDenied) {
+        return res.status(503).json({
+          error: 'Rewards service temporarily unavailable due to Firestore permissions.',
+          code: 'firestore_permission_denied',
+        });
+      }
+
       const result = await recordActivityHeartbeat({
         db,
         userId,
@@ -7022,8 +7029,16 @@ Rules:
       return res.json({ success: true, ...result });
     } catch (err: any) {
       if (isAdminPermissionDenied(err)) {
-        console.error('[Activity Heartbeat Error]: Firestore Admin permission denied.');
-        return res.status(503).json({ error: 'Rewards service is temporarily unavailable.' });
+        if (!adminFirestoreDenied) {
+          adminFirestoreDenied = true;
+          console.warn(
+            '[Activity Heartbeat]: Firestore Admin permission denied; pausing server-side heartbeat tracking for this runtime.'
+          );
+        }
+        return res.status(503).json({
+          error: 'Rewards service temporarily unavailable due to Firestore permissions.',
+          code: 'firestore_permission_denied',
+        });
       }
       if (typeof err?.statusCode === 'number') {
         return res.status(err.statusCode).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });

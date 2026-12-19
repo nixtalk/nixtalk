@@ -17,7 +17,13 @@ import {
 import { Modal } from '../common/Modal';
 import { Avatar } from '../common/Avatar';
 import { Button } from '../common/Button';
-import { formatScheduledRoomTimes } from '../../lib/voiceRoomService';
+import { ScheduledDateTimePicker } from '../common/ScheduledDateTimePicker';
+import {
+  formatScheduledRoomTimes,
+  getBrowserTimeZone,
+  utcIsoToZonedDateAndTime,
+  zonedDateTimeToUtcIso,
+} from '../../lib/voiceRoomService';
 
 interface RoomDetailsModalProps {
   room: any | null;
@@ -45,16 +51,6 @@ interface RoomDetailsModalProps {
   onCancelRoom?: (room: any) => Promise<void>;
 }
 
-function toDatetimeLocalValue(iso?: string): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-    d.getHours()
-  )}:${pad(d.getMinutes())}`;
-}
-
 export const RoomDetailsModal: React.FC<RoomDetailsModalProps> = ({
   room,
   isOpen,
@@ -76,7 +72,9 @@ export const RoomDetailsModal: React.FC<RoomDetailsModalProps> = ({
   onCancelRoom,
 }) => {
   const [showRescheduleForm, setShowRescheduleForm] = useState(false);
-  const [newDateTime, setNewDateTime] = useState('');
+  const [newDate, setNewDate] = useState('');
+  const [newTime, setNewTime] = useState('');
+  const [newTimeZone, setNewTimeZone] = useState(() => getBrowserTimeZone());
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [hostActionBusy, setHostActionBusy] = useState(false);
   const [hostActionError, setHostActionError] = useState<string | null>(null);
@@ -86,9 +84,12 @@ export const RoomDetailsModal: React.FC<RoomDetailsModalProps> = ({
       setShowRescheduleForm(false);
       setConfirmingCancel(false);
       setHostActionError(null);
-      setNewDateTime(toDatetimeLocalValue(room.scheduledStartTime));
+      const initial = utcIsoToZonedDateAndTime(room.scheduledStartTime, room.scheduledTimeZone);
+      setNewDate(initial.date);
+      setNewTime(initial.time);
+      setNewTimeZone(initial.timeZone);
     }
-  }, [isOpen, room?.id, room?.scheduledStartTime]);
+  }, [isOpen, room?.id, room?.scheduledStartTime, room?.scheduledTimeZone]);
 
   if (!room) return null;
 
@@ -130,21 +131,22 @@ export const RoomDetailsModal: React.FC<RoomDetailsModalProps> = ({
   };
 
   const handleRescheduleSubmit = async () => {
-    if (!onRescheduleRoom || !newDateTime || hostActionBusy) return;
-    const parsed = new Date(newDateTime);
-    if (Number.isNaN(parsed.getTime())) {
-      setHostActionError('Please enter a valid future date and time.');
+    if (!onRescheduleRoom || hostActionBusy) return;
+    if (!newDate || !newTime) {
+      setHostActionError('Please choose both a new date and time.');
+      return;
+    }
+    let normalizedIso: string;
+    try {
+      normalizedIso = zonedDateTimeToUtcIso(newDate, newTime, newTimeZone);
+    } catch (err: any) {
+      setHostActionError(err?.message || 'Please enter a valid future date and time.');
       return;
     }
     setHostActionBusy(true);
     setHostActionError(null);
     try {
-      const tz =
-        room.scheduledTimeZone ||
-        (typeof Intl !== 'undefined'
-          ? Intl.DateTimeFormat().resolvedOptions().timeZone
-          : 'UTC');
-      await onRescheduleRoom(room, parsed.toISOString(), tz);
+      await onRescheduleRoom(room, normalizedIso, newTimeZone);
       setShowRescheduleForm(false);
     } catch (err: any) {
       setHostActionError(err?.message || 'Could not reschedule this session.');
@@ -310,15 +312,17 @@ export const RoomDetailsModal: React.FC<RoomDetailsModalProps> = ({
 
         {/* Host Reschedule Form */}
         {isHost && isScheduled && showRescheduleForm && (
-          <div className="p-3.5 rounded-2xl bg-[#F5F3FF] dark:bg-[#130F35] border border-[#7655F6]/30 space-y-2.5">
-            <label className="text-xs font-bold text-[#25213D] dark:text-white block">
-              Pick New Date &amp; Time
-            </label>
-            <input
-              type="datetime-local"
-              value={newDateTime}
-              onChange={e => setNewDateTime(e.target.value)}
-              className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
+          <div className="space-y-3">
+            <ScheduledDateTimePicker
+              idPrefix={`reschedule-${room.id}`}
+              label="Pick New Date & Time"
+              date={newDate}
+              time={newTime}
+              timeZone={newTimeZone}
+              onDateChange={setNewDate}
+              onTimeChange={setNewTime}
+              onTimeZoneChange={setNewTimeZone}
+              required
             />
             <div className="flex items-center justify-end gap-2">
               <Button

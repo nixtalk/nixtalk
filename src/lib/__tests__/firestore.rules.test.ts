@@ -1731,7 +1731,145 @@ describe.skipIf(!hasEmulator)('Firestore Security Rules — Diamond Economy, Pre
       })
     );
   });
+
+  // ----------------------------------------------------
+  // SECTION 12: Phase 2 Scheduled Room Rescheduling Rules
+  // ----------------------------------------------------
+  test('Scheduled room rescheduling: enforces host ownership, scheduled-only status, no reversion from active/grace, strict field formats, and preserves lifecycle actions', async () => {
+    const baseRoom = {
+      title: 'Scheduled Spanish Practice',
+      topic: 'Travel phrases',
+      language: 'Spanish',
+      level: 'Beginner',
+      category: 'Travel',
+      visibility: 'public',
+      hostUserId: 'alice',
+      currentHostUid: 'alice',
+      coHostUids: ['carol'],
+      moderatorUids: ['dave'],
+      speakerUids: ['alice', 'eve'],
+      listenerUids: ['bob'],
+      interestedUids: ['bob'],
+      isHostless: false,
+      participantsMeta: {
+        alice: { uid: 'alice', displayName: 'Alice', role: 'host', isMuted: false, handRaised: false },
+        bob: { uid: 'bob', displayName: 'Bob', role: 'listener', isMuted: true, handRaised: false },
+      },
+      scheduledStartTime: '2026-12-25T15:00:00.000Z',
+      scheduledTimeZone: 'Europe/Madrid',
+    };
+
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const fs = context.firestore();
+      await fs.doc('rooms/sched_open').set({ ...baseRoom, id: 'sched_open', status: 'scheduled', isScheduled: true });
+      await fs.doc('rooms/sched_delegated').set({
+        ...baseRoom,
+        id: 'sched_delegated',
+        status: 'scheduled',
+        isScheduled: true,
+        currentHostUid: 'carol',
+      });
+      await fs.doc('rooms/sched_active').set({ ...baseRoom, id: 'sched_active', status: 'active', isScheduled: false });
+      await fs.doc('rooms/sched_grace').set({ ...baseRoom, id: 'sched_grace', status: 'empty_grace_period', isScheduled: false });
+      await fs.doc('rooms/sched_closing').set({ ...baseRoom, id: 'sched_closing', status: 'closing', isScheduled: false });
+      await fs.doc('rooms/sched_closed').set({ ...baseRoom, id: 'sched_closed', status: 'closed', isScheduled: false, cleanupStatus: 'pending' });
+      await fs.doc('rooms/sched_ended').set({ ...baseRoom, id: 'sched_ended', status: 'ended', isScheduled: false });
+      await fs.doc('rooms/sched_start_ok').set({ ...baseRoom, id: 'sched_start_ok', status: 'scheduled', isScheduled: true });
+      await fs.doc('rooms/sched_cancel_ok').set({ ...baseRoom, id: 'sched_cancel_ok', status: 'scheduled', isScheduled: true });
+    });
+
+    const alice = testEnv.authenticatedContext('alice', { email_verified: true });
+    const unverifiedAlice = testEnv.authenticatedContext('alice', { email_verified: false });
+    const carol = testEnv.authenticatedContext('carol', { email_verified: true });
+    const dave = testEnv.authenticatedContext('dave', { email_verified: true });
+    const eve = testEnv.authenticatedContext('eve', { email_verified: true });
+    const bob = testEnv.authenticatedContext('bob', { email_verified: true });
+    const stranger = testEnv.authenticatedContext('stranger', { email_verified: true });
+    const { serverTimestamp, arrayUnion } = await import('firebase/firestore');
+
+    const validPatch = {
+      scheduledStartTime: '2026-12-28T18:30:00.000Z',
+      scheduledTimeZone: 'America/New_York',
+      updatedAt: serverTimestamp(),
+    };
+
+    // 1. Verified primary host can reschedule a scheduled room
+    await assertSucceeds(alice.firestore().doc('rooms/sched_open').update(validPatch));
+
+    // 2. Delegated acting host (currentHostUid) follows existing Tier 1A ownership policy
+    await assertSucceeds(carol.firestore().doc('rooms/sched_delegated').update(validPatch));
+
+    // 3. Non-hosts (co-host on non-delegated room, moderator, speaker, listener, stranger) and unverified users denied
+    for (const ctx of [unverifiedAlice, carol, dave, eve, bob, stranger]) {
+      await assertFails(ctx.firestore().doc('rooms/sched_open').update(validPatch));
+    }
+
+    // 4. Active, empty_grace_period, closing, closed, and ended rooms cannot be rescheduled
+    for (const roomId of ['sched_active', 'sched_grace', 'sched_closing', 'sched_closed', 'sched_ended']) {
+      await assertFails(alice.firestore().doc(`rooms/${roomId}`).update(validPatch));
+    }
+
+    // 5. Active and empty_grace_period rooms cannot be reverted back to status: 'scheduled'
+    await assertFails(alice.firestore().doc('rooms/sched_active').update({ status: 'scheduled', updatedAt: serverTimestamp() }));
+    await assertFails(alice.firestore().doc('rooms/sched_grace').update({ status: 'scheduled', updatedAt: serverTimestamp() }));
+
+    // 6. Status cannot change out of scheduled in the same write as a reschedule, and protected fields remain blocked
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, status: 'active' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, status: 'ended' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, hostUserId: 'bob' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, id: 'tampered' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, visibility: 'private' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, category: 'Music' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, interestedUids: ['alice'] }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, speakerUids: ['alice'] }));
+    await assertFails(
+      alice.firestore().doc('rooms/sched_open').update({
+        ...validPatch,
+        participantsMeta: {
+          ...baseRoom.participantsMeta,
+          bob: { uid: 'bob', displayName: 'Bob', role: 'host', isMuted: false, handRaised: false },
+        },
+      })
+    );
+
+    // 7. Invalid types, malformed ISO strings, and invalid timezone syntax are rejected
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ scheduledStartTime: 1798482600000, updatedAt: serverTimestamp() }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ scheduledStartTime: 'not-a-date', updatedAt: serverTimestamp() }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ scheduledStartTime: '2026-12-28T18:30', updatedAt: serverTimestamp() }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ scheduledStartTime: '2026-12-28T18:30:00+02:00', updatedAt: serverTimestamp() }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ scheduledTimeZone: 123, updatedAt: serverTimestamp() }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ scheduledTimeZone: 'X', updatedAt: serverTimestamp() }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ scheduledTimeZone: 'UTC<script>', updatedAt: serverTimestamp() }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ scheduledTimeZone: 'A'.repeat(65), updatedAt: serverTimestamp() }));
+
+    // 8. Existing toggleRoomInterest(), startScheduledRoom(), cancelScheduledRoom(), and closed-room cleanup remain intact
+    await assertSucceeds(
+      stranger.firestore().doc('rooms/sched_start_ok').update({
+        interestedUids: arrayUnion('stranger'),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      alice.firestore().doc('rooms/sched_start_ok').update({
+        status: 'active',
+        isScheduled: false,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      alice.firestore().doc('rooms/sched_cancel_ok').update({
+        status: 'ended',
+        isScheduled: false,
+        closedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      alice.firestore().doc('rooms/sched_closed').update({
+        cleanupStatus: 'completed',
+        cleanedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
 });
-
-
-

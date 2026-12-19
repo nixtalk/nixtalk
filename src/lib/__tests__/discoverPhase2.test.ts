@@ -9,6 +9,10 @@ import {
   formatScheduledRoomTimes,
   buildRoomRescheduleDedupeKey,
   buildRoomCancelDedupeKey,
+  validateAndNormalizeScheduledStartTime,
+  validateIanaTimeZone,
+  createScheduledVoiceRoom,
+  rescheduleScheduledRoom,
 } from '../voiceRoomService';
 import { CANONICAL_CATEGORIES } from '../../data/categories';
 
@@ -475,5 +479,98 @@ describe('Phase 2 Discover & Social Experience', () => {
       expect(c1).toBe(c2);
       expect(c1.length).toBeLessThanOrEqual(120);
     });
+
+    it('normalizes valid future scheduling dates to UTC ISO-8601 and rejects invalid or past dates', () => {
+      const refNow = Date.parse('2026-12-19T12:00:00.000Z');
+      expect(validateAndNormalizeScheduledStartTime('2026-12-20T15:30:00Z', refNow)).toBe(
+        '2026-12-20T15:30:00.000Z'
+      );
+      expect(validateAndNormalizeScheduledStartTime('2026-12-20T15:30:00+02:00', refNow)).toBe(
+        '2026-12-20T13:30:00.000Z'
+      );
+      // Local datetime-local string parses and normalizes to UTC ISO ending in Z
+      const localNormalized = validateAndNormalizeScheduledStartTime('2026-12-25T09:15', refNow);
+      expect(localNormalized).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
+      // Invalid / malformed / impossible calendar / past dates
+      expect(() => validateAndNormalizeScheduledStartTime('', refNow)).toThrow();
+      expect(() => validateAndNormalizeScheduledStartTime('not-a-date', refNow)).toThrow();
+      expect(() => validateAndNormalizeScheduledStartTime('2026-02-29T10:00:00Z', refNow)).toThrow();
+      expect(() => validateAndNormalizeScheduledStartTime('2026-02-30T10:00:00Z', refNow)).toThrow();
+      expect(() => validateAndNormalizeScheduledStartTime('2026-13-01T10:00:00Z', refNow)).toThrow();
+      expect(() => validateAndNormalizeScheduledStartTime('2026-12-20T25:00:00Z', refNow)).toThrow();
+      expect(() => validateAndNormalizeScheduledStartTime('2026-12-19T10:00:00Z', refNow)).toThrow();
+    });
+
+    it('validates supported IANA timezones and rejects invalid identifiers', () => {
+      expect(validateIanaTimeZone('UTC')).toBe('UTC');
+      expect(validateIanaTimeZone('America/New_York')).toBe('America/New_York');
+      expect(validateIanaTimeZone('Europe/Madrid')).toBe('Europe/Madrid');
+      expect(validateIanaTimeZone('Asia/Tokyo')).toBe('Asia/Tokyo');
+      expect(validateIanaTimeZone('Etc/GMT+5')).toBe('Etc/GMT+5');
+      expect(validateIanaTimeZone('America/Argentina/Buenos_Aires')).toBe(
+        'America/Argentina/Buenos_Aires'
+      );
+
+      expect(() => validateIanaTimeZone('')).toThrow();
+      expect(() => validateIanaTimeZone('X')).toThrow();
+      expect(() => validateIanaTimeZone('Mars/Olympus')).toThrow();
+      expect(() => validateIanaTimeZone('Invalid/Zone')).toThrow();
+      expect(() => validateIanaTimeZone('UTC<script>')).toThrow();
+      expect(() => validateIanaTimeZone('A'.repeat(65))).toThrow();
+    });
+
+    it('keeps legacy scheduled room formatting backward-compatible', () => {
+      const legacy = formatScheduledRoomTimes('2026-12-25T15:00', 'Europe/Madrid', 'America/New_York');
+      expect(legacy.localLabel).toBeTruthy();
+      expect(legacy.showHostZone).toBe(true);
+      expect(legacy.hostLabel).toBeTruthy();
+    });
+
+    it('rejects invalid dates and timezones in createScheduledVoiceRoom and rescheduleScheduledRoom before writing', async () => {
+      const mockHost: any = { uid: 'host_1', displayName: 'Host' };
+      await expect(
+        createScheduledVoiceRoom(
+          {
+            title: 'Test',
+            topic: 'Topic',
+            language: 'English',
+            level: 'Beginner (A1-A2)',
+            scheduledStartTime: '2026-02-30T12:00:00Z',
+            scheduledTimeZone: 'UTC',
+          },
+          mockHost
+        )
+      ).rejects.toThrow();
+
+      await expect(
+        createScheduledVoiceRoom(
+          {
+            title: 'Test',
+            topic: 'Topic',
+            language: 'English',
+            level: 'Beginner (A1-A2)',
+            scheduledStartTime: '2099-01-01T12:00:00Z',
+            scheduledTimeZone: 'Mars/Olympus',
+          },
+          mockHost
+        )
+      ).rejects.toThrow(/timezone/i);
+
+      await expect(
+        rescheduleScheduledRoom('scheduled_1', mockHost, {
+          newStartTimeIso: '2020-01-01T12:00:00Z',
+          timeZone: 'UTC',
+        })
+      ).rejects.toThrow(/future/i);
+
+      await expect(
+        rescheduleScheduledRoom('scheduled_1', mockHost, {
+          newStartTimeIso: '2099-01-01T12:00:00Z',
+          timeZone: 'Invalid/Zone',
+        })
+      ).rejects.toThrow(/timezone/i);
+    });
   });
 });
+

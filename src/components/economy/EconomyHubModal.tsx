@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
+import { CreatorReadOnlyFallback } from './CreatorReadOnlyFallback';
 import {
   applyForCreatorMonetization,
   cancelCreatorWithdrawal,
@@ -1295,6 +1296,11 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                       )}
                     </div>
                   </>
+                ) : isReadOnlyFallback ? (
+                  <CreatorReadOnlyFallback
+                    creatorStatus={summary.wallet.creatorStatus}
+                    creatorEarnings={summary.wallet.creatorEarnings}
+                  />
                 ) : (
                   <div className="py-8 flex items-center justify-center">
                     <Loader2 className="w-5 h-5 animate-spin text-[#7655F6]" />

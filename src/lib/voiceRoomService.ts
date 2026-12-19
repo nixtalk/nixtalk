@@ -250,6 +250,346 @@ export function isRoomVisibleInPublicDiscovery(
 }
 
 /**
+ * Validates that a timezone identifier is supported by Intl.DateTimeFormat and matches
+ * the strict character/length constraints enforced in firestore.rules.
+ * Rejects invalid/unsupported identifiers instead of silently falling back.
+ */
+export function validateIanaTimeZone(timeZone: string): string {
+  const trimmed = typeof timeZone === 'string' ? timeZone.trim() : '';
+  if (!trimmed || trimmed.length < 2 || trimmed.length > 64) {
+    throw new Error('Please choose a valid timezone identifier.');
+  }
+  if (!/^[A-Za-z0-9_+\-/]+$/.test(trimmed)) {
+    throw new Error('Please choose a valid timezone identifier.');
+  }
+  try {
+    const resolved = new Intl.DateTimeFormat('en-US', { timeZone: trimmed })
+      .resolvedOptions()
+      .timeZone;
+    if (!resolved) {
+      throw new Error('Unsupported timezone identifier.');
+    }
+    return trimmed;
+  } catch {
+    throw new Error(`Unsupported timezone identifier: "${trimmed}".`);
+  }
+}
+
+/**
+ * Validates a scheduled room date/time string (blocking invalid calendar dates such as
+ * 2026-02-30 and past timestamps) and normalizes it to UTC ISO-8601 via toISOString().
+ *
+ * NOTE: Client-side validation does not prevent malicious modified-client writes.
+ * Firestore Rules string validation cannot reliably establish that an ISO date is a real
+ * calendar date or is in the future against server time; server-side validation remains
+ * a future hardening requirement.
+ */
+export function validateAndNormalizeScheduledStartTime(
+  input: string,
+  nowMs: number = Date.now(),
+  graceMs: number = 60_000
+): string {
+  const raw = typeof input === 'string' ? input.trim() : '';
+  if (!raw) {
+    throw new Error('Please choose a valid future date and time.');
+  }
+
+  const ymdMatch = raw.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?/
+  );
+  if (!ymdMatch) {
+    throw new Error('Please choose a valid future date and time.');
+  }
+
+  const year = Number(ymdMatch[1]);
+  const month = Number(ymdMatch[2]);
+  const day = Number(ymdMatch[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    throw new Error('Please choose a valid calendar date and time.');
+  }
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() !== month - 1 ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    throw new Error('Please choose a valid calendar date and time.');
+  }
+  if (ymdMatch[4] !== undefined) {
+    const hour = Number(ymdMatch[4]);
+    const minute = Number(ymdMatch[5]);
+    const second = ymdMatch[6] !== undefined ? Number(ymdMatch[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) {
+      throw new Error('Please choose a valid calendar date and time.');
+    }
+  }
+
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= nowMs - graceMs) {
+    throw new Error('Please choose a valid future date and time.');
+  }
+
+  return parsed.toISOString();
+}
+
+const FALLBACK_TIME_ZONES = [
+  'UTC',
+  'America/New_York',
+  'America/Chicago',
+  'America/Denver',
+  'America/Los_Angeles',
+  'America/Toronto',
+  'America/Sao_Paulo',
+  'America/Mexico_City',
+  'Europe/London',
+  'Europe/Dublin',
+  'Europe/Paris',
+  'Europe/Berlin',
+  'Europe/Madrid',
+  'Europe/Rome',
+  'Europe/Amsterdam',
+  'Europe/Istanbul',
+  'Europe/Moscow',
+  'Africa/Cairo',
+  'Africa/Lagos',
+  'Africa/Johannesburg',
+  'Asia/Dubai',
+  'Asia/Karachi',
+  'Asia/Kolkata',
+  'Asia/Dhaka',
+  'Asia/Bangkok',
+  'Asia/Singapore',
+  'Asia/Hong_Kong',
+  'Asia/Shanghai',
+  'Asia/Seoul',
+  'Asia/Tokyo',
+  'Australia/Sydney',
+  'Australia/Melbourne',
+  'Pacific/Auckland',
+];
+
+export function getBrowserTimeZone(): string {
+  try {
+    if (typeof Intl !== 'undefined') {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (tz && tz.trim()) return tz.trim();
+    }
+  } catch {
+    // Fallback below
+  }
+  return 'UTC';
+}
+
+export function getSupportedTimeZones(extraZone?: string | null): string[] {
+  let zones: string[] = [];
+  try {
+    const intlAny = Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] };
+    if (typeof intlAny.supportedValuesOf === 'function') {
+      zones = intlAny.supportedValuesOf('timeZone');
+    }
+  } catch {
+    zones = [];
+  }
+  const set = new Set<string>(zones.length > 0 ? zones : FALLBACK_TIME_ZONES);
+  const browserTz = getBrowserTimeZone();
+  if (browserTz) set.add(browserTz);
+  set.add('UTC');
+  if (extraZone && extraZone.trim()) {
+    try {
+      set.add(validateIanaTimeZone(extraZone));
+    } catch {
+      // Ignore invalid legacy timezone values in the dropdown list
+    }
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
+interface ZonedDateParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+}
+
+function getZonedParts(date: Date, timeZone: string): ZonedDateParts {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const parts = formatter.formatToParts(date);
+  const map: Record<string, number> = {};
+  for (const part of parts) {
+    if (
+      part.type === 'year' ||
+      part.type === 'month' ||
+      part.type === 'day' ||
+      part.type === 'hour' ||
+      part.type === 'minute' ||
+      part.type === 'second'
+    ) {
+      map[part.type] = Number(part.value);
+    }
+  }
+  return {
+    year: map.year,
+    month: map.month,
+    day: map.day,
+    hour: map.hour === 24 ? 0 : map.hour,
+    minute: map.minute,
+    second: map.second,
+  };
+}
+
+function getTimeZoneOffsetMs(utcMs: number, timeZone: string): number {
+  const roundedMs = Math.floor(utcMs / 1000) * 1000;
+  const parts = getZonedParts(new Date(roundedMs), timeZone);
+  const zonedAsUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second,
+    0
+  );
+  return zonedAsUtc - roundedMs;
+}
+
+/**
+ * Converts a host-entered local date (`YYYY-MM-DD`) and time (`HH:mm`) interpreted in
+ * the explicitly chosen IANA `timeZone` into a validated future UTC ISO-8601 string.
+ *
+ * DST handling:
+ * - Rejects nonexistent spring-forward gap times with a clear error message.
+ * - For ambiguous fall-back repeated times, deterministically selects the earlier occurrence.
+ */
+export function zonedDateTimeToUtcIso(
+  dateStr: string,
+  timeStr: string,
+  timeZone: string,
+  nowMs: number = Date.now(),
+  graceMs: number = 60_000
+): string {
+  const validatedTz = validateIanaTimeZone(timeZone);
+  const cleanDate = typeof dateStr === 'string' ? dateStr.trim() : '';
+  const cleanTime = typeof timeStr === 'string' ? timeStr.trim() : '';
+
+  const dateMatch = cleanDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateMatch) {
+    throw new Error('Please choose a valid date.');
+  }
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    throw new Error('Please choose a valid calendar date.');
+  }
+  const calCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calCheck.getUTCFullYear() !== year ||
+    calCheck.getUTCMonth() !== month - 1 ||
+    calCheck.getUTCDate() !== day
+  ) {
+    throw new Error('Please choose a valid calendar date.');
+  }
+
+  const timeMatch = cleanTime.match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!timeMatch) {
+    throw new Error('Please choose a valid time.');
+  }
+  const hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2]);
+  const second = timeMatch[3] !== undefined ? Number(timeMatch[3]) : 0;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+    throw new Error('Please choose a valid time.');
+  }
+
+  const targetAsUtc = Date.UTC(year, month - 1, day, hour, minute, second, 0);
+  const hourMs = 3_600_000;
+  const probeOffsets = new Set<number>();
+  for (const shiftHours of [-18, -6, 0, 6, 18]) {
+    probeOffsets.add(getTimeZoneOffsetMs(targetAsUtc + shiftHours * hourMs, validatedTz));
+  }
+
+  const matchingUtcInstants = new Set<number>();
+  for (const offsetMs of probeOffsets) {
+    const candidateMs = targetAsUtc - offsetMs;
+    const actual = getZonedParts(new Date(candidateMs), validatedTz);
+    if (
+      actual.year === year &&
+      actual.month === month &&
+      actual.day === day &&
+      actual.hour === hour &&
+      actual.minute === minute &&
+      actual.second === second
+    ) {
+      matchingUtcInstants.add(candidateMs);
+    }
+  }
+
+  const sortedMatches = Array.from(matchingUtcInstants).sort((a, b) => a - b);
+  if (sortedMatches.length === 0) {
+    throw new Error(
+      `That local time does not exist in ${validatedTz} due to a daylight saving time change. Please choose a different time.`
+    );
+  }
+
+  const resolvedMs = sortedMatches[0];
+  if (resolvedMs <= nowMs - graceMs) {
+    throw new Error('Please choose a valid future date and time.');
+  }
+
+  return new Date(resolvedMs).toISOString();
+}
+
+/**
+ * Splits a stored scheduled start time (UTC ISO-8601 or legacy `YYYY-MM-DDTHH:mm`)
+ * into `{ date, time, timeZone }` suitable for separate Date + Time inputs.
+ */
+export function utcIsoToZonedDateAndTime(
+  iso?: string | null,
+  preferredTimeZone?: string | null
+): { date: string; time: string; timeZone: string } {
+  let timeZone = getBrowserTimeZone();
+  if (preferredTimeZone && preferredTimeZone.trim()) {
+    try {
+      timeZone = validateIanaTimeZone(preferredTimeZone);
+    } catch {
+      // Fall back to viewer timezone when displaying a legacy doc with an invalid TZ
+    }
+  }
+
+  if (!iso || typeof iso !== 'string') {
+    return { date: '', time: '', timeZone };
+  }
+  const trimmed = iso.trim();
+  const naiveMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2})(?::\d{2})?$/);
+  if (naiveMatch) {
+    return { date: naiveMatch[1], time: naiveMatch[2], timeZone };
+  }
+
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return { date: '', time: '', timeZone };
+  }
+  const parts = getZonedParts(parsed, timeZone);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return {
+    date: `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`,
+    time: `${pad(parts.hour)}:${pad(parts.minute)}`,
+    timeZone,
+  };
+}
+
+/**
  * Creates a Scheduled Voice Room for a future date/time
  */
 export async function createScheduledVoiceRoom(
@@ -262,11 +602,20 @@ export async function createScheduledVoiceRoom(
     level: VoiceRoom['level'];
     maxParticipants?: number;
     visibility?: 'public' | 'followers_only' | 'private';
-    scheduledStartTime: string; // ISO string
+    scheduledStartTime: string; // ISO string or local datetime-local string
     scheduledTimeZone?: string;
   },
   hostUser: UserProfile
 ): Promise<string> {
+  const normalizedStartTime = validateAndNormalizeScheduledStartTime(params.scheduledStartTime);
+  const rawTimeZone =
+    params.scheduledTimeZone !== undefined
+      ? params.scheduledTimeZone
+      : typeof Intl !== 'undefined'
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone
+      : 'UTC';
+  const validatedTimeZone = validateIanaTimeZone(rawTimeZone);
+
   const roomId = `scheduled_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const roomRef = doc(db, 'rooms', roomId);
 
@@ -307,8 +656,8 @@ export async function createScheduledVoiceRoom(
     status: 'scheduled',
     visibility: params.visibility || 'public',
     isScheduled: true,
-    scheduledStartTime: params.scheduledStartTime,
-    scheduledTimeZone: params.scheduledTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+    scheduledStartTime: normalizedStartTime,
+    scheduledTimeZone: validatedTimeZone,
     maxParticipants: params.maxParticipants || 25,
     participantsCount: 1,
     speakerUids: [hostUser.uid],
@@ -502,17 +851,14 @@ export async function rescheduleScheduledRoom(
   if (!roomId || !hostUser?.uid) {
     throw new Error('Room and host details are required.');
   }
-  const parsed = new Date(params.newStartTimeIso);
-  if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() - 60_000) {
-    throw new Error('Please choose a valid future date and time.');
-  }
-
-  const normalizedIso = parsed.toISOString();
-  const nextTimeZone =
-    params.timeZone?.trim() ||
-    (typeof Intl !== 'undefined'
+  const normalizedIso = validateAndNormalizeScheduledStartTime(params.newStartTimeIso);
+  const rawTimeZone =
+    params.timeZone !== undefined
+      ? params.timeZone
+      : typeof Intl !== 'undefined'
       ? Intl.DateTimeFormat().resolvedOptions().timeZone
-      : 'UTC');
+      : 'UTC';
+  const nextTimeZone = validateIanaTimeZone(rawTimeZone);
 
   const roomRef = doc(db, 'rooms', roomId);
   const snap = await getDoc(roomRef);

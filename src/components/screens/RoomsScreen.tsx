@@ -40,6 +40,8 @@ import { LANGUAGES } from '../../data/languages';
 import { Avatar } from '../common/Avatar';
 import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
+import { SmartSelect } from '../common/SmartSelect';
+import { ScheduledDateTimePicker } from '../common/ScheduledDateTimePicker';
 import { Badge } from '../common/Badge';
 import { ShareRoomModal } from '../common/ShareRoomModal';
 import { VoiceRoomChatMessageCard } from '../voice/VoiceRoomChatMessageCard';
@@ -61,6 +63,9 @@ import {
   rescheduleScheduledRoom,
   cancelScheduledRoom,
   formatScheduledRoomTimes,
+  getBrowserTimeZone,
+  zonedDateTimeToUtcIso,
+  validateIanaTimeZone,
   subscribeToVoiceRoom,
   joinVoiceRoom,
   leaveVoiceRoom,
@@ -241,7 +246,9 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
   // Create Room Modal State
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [createMode, setCreateMode] = useState<'instant' | 'scheduled'>('instant');
-  const [scheduledDateTime, setScheduledDateTime] = useState<string>('');
+  const [scheduledDate, setScheduledDate] = useState<string>('');
+  const [scheduledTime, setScheduledTime] = useState<string>('');
+  const [scheduledTimeZone, setScheduledTimeZone] = useState<string>(() => getBrowserTimeZone());
   const [scheduledRooms, setScheduledRooms] = useState<FirestoreVoiceRoom[]>([]);
   const [selectedScheduledRoomDetails, setSelectedScheduledRoomDetails] = useState<FirestoreVoiceRoom | null>(null);
   const [newTitle, setNewTitle] = useState('');
@@ -1571,8 +1578,8 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
       setFormError('Please enter a room title.');
       return;
     }
-    if (createMode === 'scheduled' && !scheduledDateTime) {
-      setFormError('Please select a date and time for the scheduled room.');
+    if (createMode === 'scheduled' && (!scheduledDate || !scheduledTime)) {
+      setFormError('Please select both a date and time for the scheduled room.');
       return;
     }
 
@@ -1581,6 +1588,12 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
 
     try {
       if (createMode === 'scheduled') {
+        const hostTimeZone = validateIanaTimeZone(scheduledTimeZone);
+        const normalizedStartIso = zonedDateTimeToUtcIso(
+          scheduledDate,
+          scheduledTime,
+          hostTimeZone
+        );
         await createScheduledVoiceRoom(
           {
             title: newTitle.trim(),
@@ -1590,7 +1603,8 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
             interestTags: selectedInterestTags,
             level: newLevel,
             maxParticipants: newMaxParticipants,
-            scheduledStartTime: scheduledDateTime,
+            scheduledStartTime: normalizedStartIso,
+            scheduledTimeZone: hostTimeZone,
             visibility: newVisibility,
           },
           currentUser
@@ -1599,7 +1613,8 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
         setIsCreateModalOpen(false);
         setNewTitle('');
         setNewTopic('');
-        setScheduledDateTime('');
+        setScheduledDate('');
+        setScheduledTime('');
         setNewVisibility('public');
         setRoomActionNotice('Scheduled room created! Interested members can see it in upcoming sessions.');
       } else {
@@ -3160,51 +3175,55 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
               Language
             </label>
-            <select
+            <SmartSelect
+              ariaLabel="Filter voice rooms by language"
               value={selectedLanguage}
-              onChange={e => setSelectedLanguage(e.target.value)}
-              className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-            >
-              <option value="All">All Languages</option>
-              {LANGUAGES.map(l => (
-                <option key={l.id} value={l.name}>
-                  {l.flag} {l.name}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedLanguage}
+              options={[
+                { value: 'All', label: 'All Languages' },
+                ...LANGUAGES.map(l => ({
+                  value: l.name,
+                  label: `${l.flag} ${l.name}`,
+                })),
+              ]}
+              className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+            />
           </div>
 
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
               Topic Category
             </label>
-            <select
+            <SmartSelect
+              ariaLabel="Filter voice rooms by topic category"
               value={selectedCategoryFilter}
-              onChange={e => setSelectedCategoryFilter(e.target.value)}
-              className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-            >
-              <option value="All">All Categories</option>
-              {ROOM_CATEGORIES.map(cat => (
-                <option key={cat.id} value={cat.name}>
-                  {cat.emoji} {cat.name}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedCategoryFilter}
+              options={[
+                { value: 'All', label: 'All Categories' },
+                ...ROOM_CATEGORIES.map(cat => ({
+                  value: cat.name,
+                  label: `${cat.emoji} ${cat.name}`,
+                })),
+              ]}
+              className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+            />
           </div>
 
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
               Seat Availability
             </label>
-            <select
+            <SmartSelect
+              ariaLabel="Filter voice rooms by seat availability"
               value={availabilityFilter}
-              onChange={e => setAvailabilityFilter(e.target.value as any)}
-              className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-            >
-              <option value="All">All Seats</option>
-              <option value="Open Seats">Open Seats Available</option>
-              <option value="Live Speaking">Live Speaking On Stage</option>
-            </select>
+              onChange={val => setAvailabilityFilter(val as any)}
+              options={[
+                { value: 'All', label: 'All Seats' },
+                { value: 'Open Seats', label: 'Open Seats Available' },
+                { value: 'Live Speaking', label: 'Live Speaking On Stage' },
+              ]}
+              className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+            />
           </div>
 
           <div className="pt-2 border-t border-slate-200 dark:border-[#2B2363] flex items-center justify-between gap-2">
@@ -3276,21 +3295,17 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
 
           {/* Scheduled Date & Time Picker */}
           {createMode === 'scheduled' && (
-            <div className="p-3.5 rounded-2xl bg-[#7958F5]/10 border border-[#7958F5]/30 space-y-2">
-              <label className="block text-xs font-bold text-slate-900 dark:text-white">
-                Scheduled Start Date & Time <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="datetime-local"
-                value={scheduledDateTime}
-                onChange={e => setScheduledDateTime(e.target.value)}
-                required={createMode === 'scheduled'}
-                className="w-full text-xs px-3 py-2 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none"
-              />
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Timezone: {Intl.DateTimeFormat().resolvedOptions().timeZone}
-              </p>
-            </div>
+            <ScheduledDateTimePicker
+              idPrefix="create-room-schedule"
+              label="Scheduled Start Date & Time"
+              date={scheduledDate}
+              time={scheduledTime}
+              timeZone={scheduledTimeZone}
+              onDateChange={setScheduledDate}
+              onTimeChange={setScheduledTime}
+              onTimeZoneChange={setScheduledTimeZone}
+              required={createMode === 'scheduled'}
+            />
           )}
 
           {/* Language + Category */}
@@ -3299,33 +3314,31 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Language <span className="text-rose-500">*</span>
               </label>
-              <select
+              <SmartSelect
+                ariaLabel="Room language"
                 value={newLang}
-                onChange={e => setNewLang(e.target.value)}
-                className="w-full min-h-[44px] text-xs px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none"
-              >
-                {LANGUAGES.map(l => (
-                  <option key={l.id} value={l.name}>
-                    {l.flag} {l.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setNewLang}
+                options={LANGUAGES.map(l => ({
+                  value: l.name,
+                  label: `${l.flag} ${l.name}`,
+                }))}
+                className="w-full min-h-[44px] text-xs px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+              />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Topic Category <span className="text-rose-500">*</span>
               </label>
-              <select
+              <SmartSelect
+                ariaLabel="Room topic category"
                 value={newCategory}
-                onChange={e => handleCategoryChange(e.target.value)}
-                className="w-full min-h-[44px] text-xs px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none"
-              >
-                {ROOM_CATEGORIES.map(cat => (
-                  <option key={cat.id} value={cat.name}>
-                    {cat.emoji} {cat.name}
-                  </option>
-                ))}
-              </select>
+                onChange={handleCategoryChange}
+                options={ROOM_CATEGORIES.map(cat => ({
+                  value: cat.name,
+                  label: `${cat.emoji} ${cat.name}`,
+                }))}
+                className="w-full min-h-[44px] text-xs px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+              />
             </div>
           </div>
 
@@ -3445,17 +3458,19 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Target Proficiency Level
                   </label>
-                  <select
+                  <SmartSelect
+                    ariaLabel="Target proficiency level"
                     value={newLevel}
-                    onChange={e => setNewLevel(e.target.value as VoiceRoom['level'])}
-                    className="w-full text-xs px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none"
-                  >
-                    <option value="All Levels">All Levels</option>
-                    <option value="Beginner (A1-A2)">Beginner (A1-A2)</option>
-                    <option value="Intermediate (B1-B2)">Intermediate (B1-B2)</option>
-                    <option value="Advanced (C1-C2)">Advanced (C1-C2)</option>
-                    <option value="Casual Chat">Casual Chat</option>
-                  </select>
+                    onChange={val => setNewLevel(val as VoiceRoom['level'])}
+                    options={[
+                      { value: 'All Levels', label: 'All Levels' },
+                      { value: 'Beginner (A1-A2)', label: 'Beginner (A1-A2)' },
+                      { value: 'Intermediate (B1-B2)', label: 'Intermediate (B1-B2)' },
+                      { value: 'Advanced (C1-C2)', label: 'Advanced (C1-C2)' },
+                      { value: 'Casual Chat', label: 'Casual Chat' },
+                    ]}
+                    className="w-full min-h-[44px] text-xs px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+                  />
                 </div>
               </div>
             )}

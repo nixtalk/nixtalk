@@ -27,6 +27,7 @@ import {
 } from '../../data/categories';
 import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
+import { SmartSelect } from '../common/SmartSelect';
 import { ParticipantProfileModal } from '../common/ParticipantProfileModal';
 import {
   fetchDiscoverPeople,
@@ -1359,19 +1360,19 @@ export const DiscoverScreen: React.FC<DiscoverScreenProps> = ({
                           className="w-full min-h-[44px] sm:min-h-[38px] pl-9 pr-3 py-1.5 text-xs rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
                         />
                       </div>
-                      <select
-                        aria-label="Filter category by language"
+                      <SmartSelect
+                        ariaLabel="Filter category by language"
                         value={categoryDetailLanguage}
-                        onChange={e => setCategoryDetailLanguage(e.target.value)}
-                        className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-                      >
-                        <option value="All">All Languages</option>
-                        {LANGUAGES.map(l => (
-                          <option key={l.id} value={l.name}>
-                            {l.flag} {l.name}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setCategoryDetailLanguage}
+                        options={[
+                          { value: 'All', label: 'All Languages' },
+                          ...LANGUAGES.map(l => ({
+                            value: l.name,
+                            label: `${l.flag} ${l.name}`,
+                          })),
+                        ]}
+                        className="w-full sm:w-auto sm:min-w-[180px] min-h-[44px] sm:min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+                      />
                       <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#130F35] p-1 rounded-xl">
                         {(['all', 'live', 'upcoming'] as const).map(v => (
                           <button
@@ -2075,59 +2076,61 @@ export const DiscoverScreen: React.FC<DiscoverScreenProps> = ({
               {roomsSection !== 'categories' && (
                 /* Expanded Room Filters */
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                  <select
-                    aria-label="Filter rooms by language"
+                  <SmartSelect
+                    ariaLabel="Filter rooms by language"
                     value={roomLanguageFilter}
-                    onChange={e => setRoomLanguageFilter(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-                  >
-                    <option value="All">All Languages</option>
-                    {LANGUAGES.map(l => (
-                      <option key={l.id} value={l.name}>
-                        {l.flag} {l.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setRoomLanguageFilter}
+                    options={[
+                      { value: 'All', label: 'All Languages' },
+                      ...LANGUAGES.map(l => ({
+                        value: l.name,
+                        label: `${l.flag} ${l.name}`,
+                      })),
+                    ]}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+                  />
 
-                  <select
-                    aria-label="Filter rooms by topic category"
+                  <SmartSelect
+                    ariaLabel="Filter rooms by topic category"
                     value={roomCategoryFilter}
-                    onChange={e => setRoomCategoryFilter(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-                  >
-                    <option value="All">All Categories</option>
-                    {CANONICAL_CATEGORIES.map(cat => (
-                      <option key={cat.id} value={cat.name}>
-                        {cat.emoji} {cat.shortName}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setRoomCategoryFilter}
+                    options={[
+                      { value: 'All', label: 'All Categories' },
+                      ...CANONICAL_CATEGORIES.map(cat => ({
+                        value: cat.name,
+                        label: `${cat.emoji} ${cat.shortName}`,
+                      })),
+                    ]}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+                  />
 
-                  <select
-                    aria-label="Filter rooms by proficiency level"
+                  <SmartSelect
+                    ariaLabel="Filter rooms by proficiency level"
                     value={roomLevelFilter}
-                    onChange={e => setRoomLevelFilter(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-                  >
-                    <option value="All">All Levels</option>
-                    <option value="All Levels">Open / All Levels</option>
-                    <option value="Beginner">Beginner</option>
-                    <option value="Intermediate">Intermediate</option>
-                    <option value="Advanced">Advanced</option>
-                  </select>
+                    onChange={setRoomLevelFilter}
+                    options={[
+                      { value: 'All', label: 'All Levels' },
+                      { value: 'All Levels', label: 'Open / All Levels' },
+                      { value: 'Beginner', label: 'Beginner' },
+                      { value: 'Intermediate', label: 'Intermediate' },
+                      { value: 'Advanced', label: 'Advanced' },
+                    ]}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+                  />
 
-                  <select
-                    aria-label="Filter rooms by visibility"
+                  <SmartSelect
+                    ariaLabel="Filter rooms by visibility"
                     value={roomVisibilityFilter}
-                    onChange={e =>
-                      setRoomVisibilityFilter(e.target.value as 'All' | 'public' | 'followers_only')
+                    onChange={val =>
+                      setRoomVisibilityFilter(val as 'All' | 'public' | 'followers_only')
                     }
-                    className="w-full min-h-[44px] px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-                  >
-                    <option value="All">All Visible Rooms</option>
-                    <option value="public">Public Only</option>
-                    <option value="followers_only">Followers Only</option>
-                  </select>
+                    options={[
+                      { value: 'All', label: 'All Visible Rooms' },
+                      { value: 'public', label: 'Public Only' },
+                      { value: 'followers_only', label: 'Followers Only' },
+                    ]}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+                  />
 
                   <input
                     type="text"
@@ -2364,36 +2367,32 @@ export const DiscoverScreen: React.FC<DiscoverScreenProps> = ({
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
                 Native Language
               </label>
-              <select
-                aria-label="Filter by native language"
+              <SmartSelect
+                ariaLabel="Filter by native language"
                 value={selectedNativeLanguage}
-                onChange={e => setSelectedNativeLanguage(e.target.value)}
-                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-              >
-                {languageFilterOptions.map(lang => (
-                  <option key={lang} value={lang}>
-                    {lang === 'All' ? 'Any Native Language' : lang}
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedNativeLanguage}
+                options={languageFilterOptions.map(lang => ({
+                  value: lang,
+                  label: lang === 'All' ? 'Any Native Language' : lang,
+                }))}
+                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+              />
             </div>
 
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
                 Learning Language
               </label>
-              <select
-                aria-label="Filter by learning language"
+              <SmartSelect
+                ariaLabel="Filter by learning language"
                 value={selectedLearningLanguage}
-                onChange={e => setSelectedLearningLanguage(e.target.value)}
-                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-              >
-                {languageFilterOptions.map(lang => (
-                  <option key={lang} value={lang}>
-                    {lang === 'All' ? 'Any Learning Language' : lang}
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedLearningLanguage}
+                options={languageFilterOptions.map(lang => ({
+                  value: lang,
+                  label: lang === 'All' ? 'Any Learning Language' : lang,
+                }))}
+                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+              />
             </div>
           </div>
 
@@ -2402,37 +2401,35 @@ export const DiscoverScreen: React.FC<DiscoverScreenProps> = ({
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
                 Proficiency Level
               </label>
-              <select
-                aria-label="Filter by proficiency level"
+              <SmartSelect
+                ariaLabel="Filter by proficiency level"
                 value={selectedProficiencyLevel}
-                onChange={e => setSelectedProficiencyLevel(e.target.value)}
-                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-              >
-                {PROFICIENCY_FILTER_OPTIONS.map(lvl => (
-                  <option key={lvl} value={lvl}>
-                    {lvl === 'All' ? 'Any Proficiency Level' : lvl}
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedProficiencyLevel}
+                options={PROFICIENCY_FILTER_OPTIONS.map(lvl => ({
+                  value: lvl,
+                  label: lvl === 'All' ? 'Any Proficiency Level' : lvl,
+                }))}
+                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+              />
             </div>
 
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
                 Country
               </label>
-              <select
-                aria-label="Filter by country"
+              <SmartSelect
+                ariaLabel="Filter by country"
                 value={selectedCountry}
-                onChange={e => setSelectedCountry(e.target.value)}
-                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-              >
-                <option value="All">Any Country</option>
-                {COUNTRIES.map(c => (
-                  <option key={c.code} value={c.code}>
-                    {c.flag} {c.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedCountry}
+                options={[
+                  { value: 'All', label: 'Any Country' },
+                  ...COUNTRIES.map(c => ({
+                    value: c.code,
+                    label: `${c.flag} ${c.name}`,
+                  })),
+                ]}
+                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+              />
             </div>
           </div>
 
@@ -2441,36 +2438,37 @@ export const DiscoverScreen: React.FC<DiscoverScreenProps> = ({
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
                 Interest / Topic Category
               </label>
-              <select
-                aria-label="Filter by topic category"
+              <SmartSelect
+                ariaLabel="Filter by topic category"
                 value={selectedCategory}
-                onChange={e => setSelectedCategory(e.target.value)}
-                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-              >
-                <option value="All">All Interests</option>
-                {CANONICAL_CATEGORIES.map(cat => (
-                  <option key={cat.id} value={cat.name}>
-                    {cat.emoji} {cat.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedCategory}
+                options={[
+                  { value: 'All', label: 'All Interests' },
+                  ...CANONICAL_CATEGORIES.map(cat => ({
+                    value: cat.name,
+                    label: `${cat.emoji} ${cat.name}`,
+                  })),
+                ]}
+                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+              />
             </div>
 
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
                 Gender
               </label>
-              <select
-                aria-label="Filter by gender"
+              <SmartSelect
+                ariaLabel="Filter by gender"
                 value={selectedGender}
-                onChange={e => setSelectedGender(e.target.value)}
-                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-              >
-                <option value="All">Any</option>
-                <option value="Female">Female</option>
-                <option value="Male">Male</option>
-                <option value="Non-binary">Non-binary</option>
-              </select>
+                onChange={setSelectedGender}
+                options={[
+                  { value: 'All', label: 'Any' },
+                  { value: 'Female', label: 'Female' },
+                  { value: 'Male', label: 'Male' },
+                  { value: 'Non-binary', label: 'Non-binary' },
+                ]}
+                className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+              />
             </div>
           </div>
 

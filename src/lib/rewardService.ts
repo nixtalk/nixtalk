@@ -45,6 +45,12 @@ export interface RewardActionResult {
   alreadyClaimed?: boolean;
 }
 
+let activityHeartbeatUnavailable = false;
+
+export function resetActivityHeartbeatAvailabilityForTests(): void {
+  activityHeartbeatUnavailable = false;
+}
+
 /**
  * Send server-clocked activity heartbeat to accrue verified daily practice time.
  */
@@ -52,7 +58,10 @@ export async function sendActivityHeartbeat(
   action: 'start' | 'heartbeat' | 'stop',
   sessionId: string,
   sessionType: 'voice_room' | 'app' | 'learning' | 'practice' = 'app'
-): Promise<{ success: boolean; activeMillis?: number; eligible?: boolean }> {
+): Promise<{ success: boolean; activeMillis?: number; eligible?: boolean; unavailable?: boolean }> {
+  if (activityHeartbeatUnavailable) {
+    return { success: false, unavailable: true };
+  }
   try {
     const idToken = await auth.currentUser?.getIdToken();
     if (!idToken) {
@@ -67,6 +76,13 @@ export async function sendActivityHeartbeat(
       body: JSON.stringify({ action, sessionId, sessionType }),
     });
     if (!res.ok) {
+      if (res.status === 503) {
+        const errData = await res.json().catch(() => null);
+        if (errData?.code === 'firestore_permission_denied') {
+          activityHeartbeatUnavailable = true;
+          return { success: false, unavailable: true };
+        }
+      }
       return { success: false };
     }
     return await res.json();

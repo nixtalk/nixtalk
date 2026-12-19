@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Avatar } from '../common/Avatar';
 import { Button } from '../common/Button';
+import { SmartSelect } from '../common/SmartSelect';
 import { DiscoverPersonCard } from '../../lib/discoverService';
 import { resolveLiveAvatarUrl, resolveLiveDisplayName } from '../../hooks/useUserPresence';
 import { getCountryFlag, normalizeCountryCode } from '../../data/countries';
@@ -211,18 +212,19 @@ export const MyNetworkPanel: React.FC<MyNetworkPanelProps> = ({
           </div>
 
           {onSortChange && (
-            <select
-              aria-label="Sort network connections"
+            <SmartSelect
+              ariaLabel="Sort network connections"
               value={sortBy}
-              onChange={e =>
-                onSortChange(e.target.value as 'online_first' | 'recently_active' | 'name_asc')
+              onChange={val =>
+                onSortChange(val as 'online_first' | 'recently_active' | 'name_asc')
               }
-              className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
-            >
-              <option value="online_first">Sort: Online First</option>
-              <option value="recently_active">Sort: Recently Active</option>
-              <option value="name_asc">Sort: Name (A–Z)</option>
-            </select>
+              options={[
+                { value: 'online_first', label: 'Sort: Online First' },
+                { value: 'recently_active', label: 'Sort: Recently Active' },
+                { value: 'name_asc', label: 'Sort: Name (A–Z)' },
+              ]}
+              className="w-full sm:w-auto min-w-[180px] min-h-[44px] sm:min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-xl bg-white dark:bg-[#18143F] border border-[#E2E8F0] dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6] focus:ring-2 focus:ring-[#7655F6]/20"
+            />
           )}
         </div>
       )}
