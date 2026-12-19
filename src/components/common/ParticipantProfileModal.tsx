@@ -18,6 +18,7 @@ import {
   Flame,
   CheckCircle2,
   Lock,
+  Gift,
 } from 'lucide-react';
 import { UserProfile } from '../../types';
 import { Avatar } from './Avatar';
@@ -40,12 +41,20 @@ import {
   subscribeUserActiveStories,
   publishStory,
   deleteStory,
+  uploadStoryMedia,
   UserStory,
 } from '../../lib/storyService';
+import {
+  getOptimizedCloudinaryUrl,
+  getOptimizedCloudinaryVideoPoster,
+} from '../../lib/cloudinaryUrl';
 import { formatActiveTime } from '../../lib/activeSessionService';
 import { SocialProfilesSection } from '../profile/SocialProfilesSection';
 import { hasSocialLinks } from '../../lib/socialLinks';
 import { useUserPresence } from '../../hooks/useUserPresence';
+import { PrestigeBadges } from '../economy/PrestigeBadges';
+import { GiftPickerModal } from '../economy/GiftPickerModal';
+import { useAuth } from '../../context/AuthContext';
 
 interface ParticipantProfileModalProps {
   participantUid: string | null;
@@ -70,6 +79,7 @@ export const ParticipantProfileModal: React.FC<ParticipantProfileModalProps> = (
   onClose,
   onOpenDirectMessage,
 }) => {
+  const { refreshUserProfile } = useAuth();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -103,6 +113,9 @@ export const ParticipantProfileModal: React.FC<ParticipantProfileModalProps> = (
   const [isCreateStoryOpen, setIsCreateStoryOpen] = useState(false);
   const [newStoryContent, setNewStoryContent] = useState('');
   const [newStoryMediaUrl, setNewStoryMediaUrl] = useState('');
+  const [newStoryMediaMeta, setNewStoryMediaMeta] = useState<{ publicId?: string; resourceType?: string } | undefined>(undefined);
+  const [isUploadingStoryMedia, setIsUploadingStoryMedia] = useState(false);
+  const [storyUploadError, setStoryUploadError] = useState<string | null>(null);
   const [newStoryBgColor, setNewStoryBgColor] = useState('#7958F5');
   const [isPublishingStory, setIsPublishingStory] = useState(false);
 
@@ -111,6 +124,7 @@ export const ParticipantProfileModal: React.FC<ParticipantProfileModalProps> = (
   const [reportReason, setReportReason] = useState('Inappropriate Speech');
   const [reportDetails, setReportDetails] = useState('');
   const [reportSuccess, setReportSuccess] = useState(false);
+  const [isGiftModalOpen, setIsGiftModalOpen] = useState(false);
 
   const isSelf = participantUid === currentUserId;
 
@@ -321,6 +335,26 @@ export const ParticipantProfileModal: React.FC<ParticipantProfileModalProps> = (
     }
   };
 
+  const handleStoryFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !currentUserProfile?.uid) return;
+    setStoryUploadError(null);
+    setIsUploadingStoryMedia(true);
+    try {
+      const uploaded = await uploadStoryMedia(file, currentUserProfile.uid);
+      setNewStoryMediaUrl(uploaded.downloadURL);
+      setNewStoryMediaMeta({
+        publicId: uploaded.publicId,
+        resourceType: uploaded.resourceType,
+      });
+    } catch (err: any) {
+      setStoryUploadError(err?.message || 'Story upload failed. You can still paste an image URL or post text.');
+    } finally {
+      setIsUploadingStoryMedia(false);
+    }
+  };
+
   const handlePublishStorySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newStoryContent.trim() || !currentUserProfile) return;
@@ -330,10 +364,13 @@ export const ParticipantProfileModal: React.FC<ParticipantProfileModalProps> = (
         currentUserProfile,
         newStoryContent,
         newStoryMediaUrl,
-        newStoryBgColor
+        newStoryBgColor,
+        newStoryMediaMeta
       );
       setNewStoryContent('');
       setNewStoryMediaUrl('');
+      setNewStoryMediaMeta(undefined);
+      setStoryUploadError(null);
       setIsCreateStoryOpen(false);
     } catch (err) {
       console.error('Publish story failed:', err);
@@ -497,6 +534,7 @@ export const ParticipantProfileModal: React.FC<ParticipantProfileModalProps> = (
                           <span>Member {formattedJoinedDate}</span>
                         </span>
                       </div>
+                      <PrestigeBadges profile={profile} compact className="pt-1" />
                     </div>
                   </div>
 
@@ -523,6 +561,18 @@ export const ParticipantProfileModal: React.FC<ParticipantProfileModalProps> = (
                       >
                         {isCommRestricted ? 'Locked' : 'Message'}
                       </Button>
+
+                      {!isBlocked && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          leftIcon={<Gift className="w-4 h-4 text-amber-500" />}
+                          onClick={() => setIsGiftModalOpen(true)}
+                          title="Send Virtual Gift"
+                        >
+                          Gift
+                        </Button>
+                      )}
                     </div>
                   ) : (
                     <Button
@@ -814,11 +864,24 @@ export const ParticipantProfileModal: React.FC<ParticipantProfileModalProps> = (
 
             <div className="my-auto py-8 space-y-4">
               {stories[selectedStoryIndex].mediaUrl && (
-                <img
-                  src={stories[selectedStoryIndex].mediaUrl}
-                  alt="Story photo"
-                  className="rounded-2xl max-h-64 object-cover mx-auto border-2 border-white/20 shadow-lg"
-                />
+                stories[selectedStoryIndex].mediaType === 'video' ? (
+                  <video
+                    src={getOptimizedCloudinaryUrl(stories[selectedStoryIndex].mediaUrl, 'video_stream')}
+                    poster={getOptimizedCloudinaryVideoPoster(stories[selectedStoryIndex].mediaUrl)}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="rounded-2xl max-h-64 mx-auto border-2 border-white/20 shadow-lg bg-black"
+                  />
+                ) : (
+                  <img
+                    src={getOptimizedCloudinaryUrl(stories[selectedStoryIndex].mediaUrl, 'story_media')}
+                    alt="Story photo"
+                    loading="lazy"
+                    decoding="async"
+                    className="rounded-2xl max-h-64 object-cover mx-auto border-2 border-white/20 shadow-lg"
+                  />
+                )
               )}
               <p className="text-lg font-bold drop-shadow break-words px-2">
                 {stories[selectedStoryIndex].content}
@@ -882,15 +945,33 @@ export const ParticipantProfileModal: React.FC<ParticipantProfileModalProps> = (
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Optional Image URL
+                  Optional Image or Video (Cloudinary)
                 </label>
-                <input
-                  type="url"
-                  placeholder="https://images.unsplash.com/..."
-                  value={newStoryMediaUrl}
-                  onChange={e => setNewStoryMediaUrl(e.target.value)}
-                  className="w-full text-xs py-2 px-3 rounded-xl bg-slate-50 dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none focus:border-[#7958F5]"
-                />
+                <div className="space-y-2">
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                    disabled={isUploadingStoryMedia}
+                    onChange={handleStoryFileChange}
+                    className="w-full text-[11px] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#7958F5]/10 file:text-[#7958F5] file:font-semibold file:cursor-pointer text-slate-600 dark:text-slate-300"
+                  />
+                  {isUploadingStoryMedia && (
+                    <p className="text-[11px] text-[#7958F5] font-medium">Uploading media securely...</p>
+                  )}
+                  {storyUploadError && (
+                    <p className="text-[11px] text-rose-500 font-medium">{storyUploadError}</p>
+                  )}
+                  <input
+                    type="url"
+                    placeholder="Or paste image URL (https://...)"
+                    value={newStoryMediaUrl}
+                    onChange={e => {
+                      setNewStoryMediaUrl(e.target.value);
+                      setNewStoryMediaMeta(undefined);
+                    }}
+                    className="w-full text-xs py-2 px-3 rounded-xl bg-slate-50 dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none focus:border-[#7958F5]"
+                  />
+                </div>
               </div>
 
               <div>
@@ -989,6 +1070,24 @@ export const ParticipantProfileModal: React.FC<ParticipantProfileModalProps> = (
             )}
           </div>
         </div>
+      )}
+
+      {profile && !isSelf && (
+        <GiftPickerModal
+          isOpen={isGiftModalOpen}
+          onClose={() => setIsGiftModalOpen(false)}
+          contextType={roomId ? 'voice_room' : 'user_profile'}
+          contextId={roomId}
+          recipients={[
+            {
+              uid: profile.uid,
+              name: profile.displayName || profile.name || 'Member',
+              roleLabel: roomRole,
+            },
+          ]}
+          initialRecipientUid={profile.uid}
+          onGiftSent={() => void refreshUserProfile()}
+        />
       )}
     </>
   );

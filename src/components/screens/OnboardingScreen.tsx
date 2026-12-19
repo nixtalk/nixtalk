@@ -104,18 +104,18 @@ export const OnboardingScreen: React.FC = () => {
   ];
 
   const interestOptions = [
-    'Travel',
-    'Culinary Traditions',
-    'Music & Cinema',
+    'Travel & Adventure',
+    'Food & Cooking',
+    'Music & Audio',
     'Tech & AI',
-    'Anime & Manga',
+    'Film & Anime',
     'Gaming',
-    'Books & Philosophy',
-    'Outdoor Sports',
-    'Architecture',
-    'Fashion & Style',
-    'History & Politics',
-    'Science & Innovation',
+    'Books & Ideas',
+    'Sports & Fitness',
+    'Art & Design',
+    'Style',
+    'Debate & News',
+    'Science',
   ];
 
   const toggleNative = (langName: string) => {

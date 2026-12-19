@@ -50,14 +50,12 @@ import {
   subscribeFollowersList,
   subscribeFollowingList,
 } from '../../lib/followService';
-import {
-  claimDailyActivityReward,
-  subscribeTransactionHistory,
-  DiamondTransaction,
-} from '../../lib/rewardService';
 import { formatMeasuredPracticeDuration } from '../../lib/learningUtils';
 import { SocialProfilesSection } from '../profile/SocialProfilesSection';
 import { EditProfileModal } from '../profile/EditProfileModal';
+import { EconomyHubModal } from '../economy/EconomyHubModal';
+import { PrestigeBadges } from '../economy/PrestigeBadges';
+import { useAuth } from '../../context/AuthContext';
 
 interface ProfileScreenProps {
   currentUser: UserProfile;
@@ -75,6 +73,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   onSignOut,
   onMobileShellStateChange,
 }) => {
+  const { refreshUserProfile } = useAuth();
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isPhotoModalOpen, setIsPhotoModalOpen] = useState(false);
   const [isWalletModalOpen, setIsWalletModalOpen] = useState(false);
@@ -86,10 +85,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     followingCount: currentUser.followingCount || 0,
   });
 
-  // Daily activity reward status & transaction history
-  const [rewardMsg, setRewardMsg] = useState<string | null>(null);
-  const [isClaimingReward, setIsClaimingReward] = useState(false);
-  const [transactions, setTransactions] = useState<DiamondTransaction[]>([]);
+  // Hosted voice rooms state
   const [hostedRooms, setHostedRooms] = useState<any[]>([]);
 
   // Photo cropping and management state
@@ -204,14 +200,15 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     }
   };
 
-  // Real follower count, diamond transactions, and hosted streams subscriptions
+  // Real follower count and hosted streams subscriptions
   useEffect(() => {
-    if (!currentUser?.uid) return;
+    if (!currentUser?.uid || currentUser.uid === 'user_current') {
+      setCounts({ followersCount: 0, followingCount: 0 });
+      setHostedRooms([]);
+      return;
+    }
     const unsubCounts = subscribeFollowerCounts(currentUser.uid, c => {
       setCounts(c);
-    });
-    const unsubTx = subscribeTransactionHistory(currentUser.uid, list => {
-      setTransactions(list);
     });
     const roomsQuery = query(
       collection(db, 'rooms'),
@@ -221,7 +218,14 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     const unsubRooms = onSnapshot(
       roomsQuery,
       snapshot => {
-        const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        const list = snapshot.docs
+          .map(d => ({ id: d.id, ...(d.data() as any) }))
+          .filter(
+            (r: any) =>
+              !String(r.id).startsWith('call_') &&
+              r.category !== 'Private' &&
+              r.purpose !== 'Private Call'
+          );
         list.sort((a: any, b: any) => {
           const aTime = a.createdAt?.toMillis?.() || (a.createdAt ? new Date(a.createdAt).getTime() : 0) || 0;
           const bTime = b.createdAt?.toMillis?.() || (b.createdAt ? new Date(b.createdAt).getTime() : 0) || 0;
@@ -235,39 +239,27 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     );
     return () => {
       unsubCounts();
-      unsubTx();
       unsubRooms();
     };
   }, [currentUser?.uid]);
 
   // Subscribe to lists if modal is open for real-time updates
   useEffect(() => {
-    if (!isUserListModalOpen || !currentUser.uid) return;
+    if (!isUserListModalOpen || !currentUser?.uid || currentUser.uid === 'user_current') {
+      setUserList([]);
+      return;
+    }
     const unsub =
       userListType === 'followers'
         ? subscribeFollowersList(currentUser.uid, setUserList)
         : subscribeFollowingList(currentUser.uid, setUserList);
     return () => unsub();
-  }, [isUserListModalOpen, userListType, currentUser.uid]);
+  }, [isUserListModalOpen, userListType, currentUser?.uid]);
 
   const handleUpdateSocialLinks = async (updatedSocialLinks: UserSocialLinks) => {
     await onUpdateProfile({
       socialLinks: updatedSocialLinks,
     });
-  };
-
-  const handleClaimDailyReward = async () => {
-    if (!currentUser.uid) return;
-    setIsClaimingReward(true);
-    setRewardMsg(null);
-    try {
-      const res = await claimDailyActivityReward();
-      setRewardMsg(res.message);
-    } catch {
-      setRewardMsg('Failed to claim daily reward.');
-    } finally {
-      setIsClaimingReward(false);
-    }
   };
 
   // Handle native file selection for photo editing & cropping
@@ -526,6 +518,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                       <span>{countryName}</span>
                     </span>
                   </div>
+                  <PrestigeBadges profile={currentUser} compact className="mt-1.5" />
                 </div>
               </div>
 
@@ -661,16 +654,16 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
               </div>
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-[#25213D] dark:text-white">
-                  Diamonds Wallet
+                  Diamonds Wallet &amp; Creator Studio
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Daily practice rewards &amp; transaction history
+                  Purchased: {(currentUser.purchasedDiamondsBalance || 0).toLocaleString()} · Rewards: {(currentUser.rewardDiamondsBalance || 0).toLocaleString()}
                 </div>
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <span className="text-sm font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                {currentUser.diamondsBalance || 0} 💎
+                {(currentUser.spendableDiamondBalance ?? currentUser.diamondsBalance ?? 0).toLocaleString()} 💎
               </span>
               <ChevronRight className="w-4 h-4 text-slate-400" />
             </div>
@@ -713,75 +706,13 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         onOpenPhotoModal={() => setIsPhotoModalOpen(true)}
       />
 
-      {/* Diamonds Wallet Modal */}
-      <Modal
+      {/* Integrated Diamond Economy Hub Modal */}
+      <EconomyHubModal
         isOpen={isWalletModalOpen}
         onClose={() => setIsWalletModalOpen(false)}
-        title="Diamonds Wallet"
-        maxWidth="md"
-      >
-        <div className="space-y-4">
-          <div className="flex items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363]">
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Current Balance</div>
-              <div className="text-2xl font-bold text-[#25213D] dark:text-white tabular-nums mt-0.5">
-                {currentUser.diamondsBalance || 0} 💎
-              </div>
-            </div>
-            <Button
-              variant="primary"
-              size="sm"
-              isLoading={isClaimingReward}
-              onClick={handleClaimDailyReward}
-            >
-              Claim Daily Reward
-            </Button>
-          </div>
-
-          {rewardMsg && (
-            <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs font-medium text-amber-700 dark:text-amber-300">
-              {rewardMsg}
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Recent Transactions
-            </h4>
-            {transactions.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400 py-4 text-center">
-                No diamond transactions yet. Earn diamonds from daily active practice (30+ mins).
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-[#2B2363] max-h-64 overflow-y-auto">
-                {transactions.slice(0, 12).map(tx => {
-                  const isPositive = tx.amount >= 0;
-                  const dateLabel = tx.timestamp?.toDate?.()
-                    ? tx.timestamp.toDate().toLocaleDateString()
-                    : 'Recent';
-                  return (
-                    <div key={tx.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[#25213D] dark:text-slate-200 truncate">
-                          {tx.description || tx.type.replace('_', ' ')}
-                        </div>
-                        <div className="text-[11px] text-slate-400 tabular-nums">{dateLabel}</div>
-                      </div>
-                      <span
-                        className={`font-bold tabular-nums shrink-0 ${
-                          isPositive ? 'text-[#24C58A]' : 'text-rose-500'
-                        }`}
-                      >
-                        {isPositive ? `+${tx.amount}` : tx.amount} 💎
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      </Modal>
+        initialTab="wallet"
+        onProfileRefreshRequested={() => void refreshUserProfile()}
+      />
 
       {/* Hosted Voice Rooms Activity Modal */}
       <Modal

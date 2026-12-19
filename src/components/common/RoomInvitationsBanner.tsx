@@ -25,7 +25,10 @@ export const RoomInvitationsBanner: React.FC<RoomInvitationsBannerProps> = ({
   const [now, setNow] = useState<number>(Date.now());
 
   useEffect(() => {
-    if (!currentUserId || currentUserId === 'user_current') return;
+    if (!currentUserId || currentUserId === 'user_current') {
+      setInvitations([]);
+      return;
+    }
 
     const unsubscribe = subscribeUserRoomInvitations(currentUserId, invs => {
       setInvitations(invs);

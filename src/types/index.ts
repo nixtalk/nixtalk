@@ -115,7 +115,9 @@ export type AppNotificationType =
   | 'group_join_request'
   | 'group_update'
   | 'disappearing_messages'
-  | 'session_ended';
+  | 'session_ended'
+  | 'room_rescheduled'
+  | 'room_cancelled';
 
 export interface AppNotification {
   id: string;
@@ -276,6 +278,24 @@ export interface UserProfile {
   countryName?: string;
   countryFlag?: string;
   diamondsBalance?: number;
+  purchasedDiamondsBalance?: number;
+  rewardDiamondsBalance?: number;
+  legacyDiamondsBalance?: number;
+  spendableDiamondBalance?: number;
+  lifetimeEligibleSpent?: number;
+  holderLevel?: number;
+  holderLevelName?: string;
+  vipTier?: 'none' | 'silver_vip' | 'gold_vip' | 'platinum_vip' | 'diamond_elite';
+  vipTierName?: string;
+  creatorStatus?: 'none' | 'pending_review' | 'approved' | 'rejected' | 'suspended';
+  creatorVerified?: boolean;
+  prestigeSettings?: {
+    showHolderBadge?: boolean;
+    showVipBadge?: boolean;
+    showCreatorBadge?: boolean;
+    showVerifiedBadge?: boolean;
+    showPrivateBalanceOnProfile?: boolean;
+  };
   socialLinks?: UserSocialLinks;
   // Messaging & profile privacy preferences
   messagePrivacy?: MessagePrivacyPolicy;
@@ -301,6 +321,9 @@ export interface UserProfile {
   // Accessibility & UI display preferences
   textSize?: 'normal' | 'large' | 'xl';
   reducedMotion?: boolean;
+  // Curated chat wallpaper preferences
+  chatWallpaperDefault?: string;
+  chatWallpaperDim?: number;
   // Compatibility getters/fields for existing UI components
   name?: string;
   username?: string;
@@ -327,6 +350,17 @@ export interface Message {
   translatedContent?: string;
   expiresAt?: number | null; // epoch ms for Temporary Messages
   sessionId?: string | null;
+  messageType?: 'user' | 'system' | 'gift';
+  giftPayload?: {
+    giftId: string;
+    giftName: string;
+    giftIcon: string;
+    quantity: number;
+    totalDiamondCost: number;
+    recipientUid: string;
+    recipientName: string;
+    giftTransactionId: string;
+  };
   attachment?: {
     type: 'image' | 'video' | 'audio' | 'document';
     url: string;
@@ -349,6 +383,7 @@ export interface Conversation {
   isOnline?: boolean;
   membersCount?: number;
   topic?: string;
+  category?: string;
   description?: string;
   ownerId?: string;
   roles?: Record<string, GroupRole>;
@@ -357,6 +392,7 @@ export interface Conversation {
   retentionMinutes?: number | null;
   temporarySession?: TemporarySessionState | null;
   activeInviteCode?: string | null;
+  wallpaperBy?: Record<string, string>;
   messages: Message[];
   participantUser?: UserProfile;
 }
@@ -401,6 +437,7 @@ export interface VoiceRoom {
   speakersCount: number;
   tags: string[];
   isPrivate?: boolean;
+  visibility?: 'public' | 'followers_only' | 'private';
   speakers: RoomParticipant[];
   listeners: RoomParticipant[];
   messages: {

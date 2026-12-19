@@ -1,72 +1,21 @@
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
+import http from 'http';
 import dotenv from 'dotenv';
-import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import path from 'path';
 import crypto from 'crypto';
 import fs from 'fs';
-import multer from 'multer';
 import { initializeApp, getApps } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import { getFirestore, Transaction, FieldValue } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
-import {
-  buildCoachSystemInstruction,
-  buildCoachPrompt,
-} from './src/lib/coachLanguagePolicy';
-import {
-  extractPartialReplyFromJsonStream,
-  extractPartialCoachRecovery,
-  validateStructuredCoachPayload,
-  formatSseEvent,
-  StructuredCoachPayload,
-} from './src/lib/aiCoachStreamUtils';
-import {
-  classifyGeminiError,
-  retryWithBackoff,
-  resolveConfiguredFallbackModel,
-} from './src/lib/geminiRetry';
-import {
-  normalizeCoachSessionContext,
-  normalizeCompanionMemory,
-  recordMistakeEvidence,
-  recordSuccessEvidence,
-  upsertCompanionMemoryItem,
-} from './src/lib/companionMemory';
-import {
-  findMatchingAcademyGrammarTopics,
-  formatPersonalLearningContextForPrompt,
-  resolveEffectiveTeachingMode,
-  sanitizeGeneratedDailyPlan,
-  validateCoachRecommendedActions,
-} from './src/lib/personalTeacherEngine';
-import {
-  validateConversationId,
-  isAllowedAttachmentFile,
-  verifyAttachmentAuthorization,
-  ConversationDocSnapshot,
-} from './src/lib/attachmentSecurity';
-import {
-  validateTranslationRequestPayload,
-  buildTranslationSystemInstruction,
-  buildTranslationUserPrompt,
-  validateStructuredTranslationPayload,
-  computeContentHash,
-} from './src/lib/translationPolicy';
-import firebaseConfig from './firebase-applet-config.json';
-import {
-  attachRealtimeWebSocketServer,
-  type AttachRealtimeWsOptions,
-  type RealtimeWsController,
-  type RoomDisconnectCallbackParams,
+import type { GoogleGenAI } from '@google/genai';
+import type { Transaction } from 'firebase-admin/firestore';
+import type { StructuredCoachPayload } from './src/lib/aiCoachStreamUtils';
+import type { ConversationDocSnapshot } from './src/lib/attachmentSecurity';
+import type {
+  AttachRealtimeWsOptions,
+  RealtimeWsController,
+  RoomDisconnectCallbackParams,
 } from './src/lib/realtimeWs';
-import {
-  createDailyApiClient,
-  DailyApiError,
-  sanitizeDailyDomain,
-  sanitizeDailyRoomName,
-} from './src/lib/dailyServer';
+import firebaseConfig from './firebase-applet-config.json';
 
 dotenv.config();
 
@@ -92,10 +41,102 @@ export function getConfiguredStorageBucket() {
   return getStorage(adminApp).bucket();
 }
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 16 * 1024 * 1024 },
-});
+function fetchServerRuntimeDeps() {
+  return Promise.all([
+    import('livekit-server-sdk'),
+    import('@google/genai'),
+    import('multer'),
+    import('firebase-admin/auth'),
+    import('firebase-admin/firestore'),
+    import('./src/lib/coachLanguagePolicy'),
+    import('./src/lib/aiCoachStreamUtils'),
+    import('./src/lib/geminiRetry'),
+    import('./src/lib/companionMemory'),
+    import('./src/lib/personalTeacherEngine'),
+    import('./src/lib/attachmentSecurity'),
+    import('./src/lib/translationPolicy'),
+    import('./src/lib/realtimeWs'),
+    import('./src/lib/dailyServer'),
+    import('./server/economyEngine'),
+    import('./server/economyRoutes'),
+    import('./server/discoverRoutes'),
+  ]).then(
+    ([
+      livekit,
+      genai,
+      multerMod,
+      fbAuth,
+      fbFirestore,
+      coachPolicy,
+      coachStream,
+      geminiRetry,
+      companionMemory,
+      personalTeacher,
+      attachmentSecurity,
+      translationPolicy,
+      realtimeWs,
+      dailyServer,
+      economyEngine,
+      economyRoutes,
+      discoverRoutes,
+    ]) => ({
+      AccessToken: livekit.AccessToken,
+      RoomServiceClient: livekit.RoomServiceClient,
+      GoogleGenAI: genai.GoogleGenAI,
+      Type: genai.Type,
+      ThinkingLevel: genai.ThinkingLevel,
+      multer: multerMod.default,
+      getAuth: fbAuth.getAuth,
+      getFirestore: fbFirestore.getFirestore,
+      FieldValue: fbFirestore.FieldValue,
+      buildCoachSystemInstruction: coachPolicy.buildCoachSystemInstruction,
+      buildCoachPrompt: coachPolicy.buildCoachPrompt,
+      extractPartialReplyFromJsonStream: coachStream.extractPartialReplyFromJsonStream,
+      extractPartialCoachRecovery: coachStream.extractPartialCoachRecovery,
+      validateStructuredCoachPayload: coachStream.validateStructuredCoachPayload,
+      formatSseEvent: coachStream.formatSseEvent,
+      classifyGeminiError: geminiRetry.classifyGeminiError,
+      retryWithBackoff: geminiRetry.retryWithBackoff,
+      resolveConfiguredFallbackModel: geminiRetry.resolveConfiguredFallbackModel,
+      normalizeCoachSessionContext: companionMemory.normalizeCoachSessionContext,
+      normalizeCompanionMemory: companionMemory.normalizeCompanionMemory,
+      recordMistakeEvidence: companionMemory.recordMistakeEvidence,
+      recordSuccessEvidence: companionMemory.recordSuccessEvidence,
+      upsertCompanionMemoryItem: companionMemory.upsertCompanionMemoryItem,
+      findMatchingAcademyGrammarTopics: personalTeacher.findMatchingAcademyGrammarTopics,
+      formatPersonalLearningContextForPrompt: personalTeacher.formatPersonalLearningContextForPrompt,
+      resolveEffectiveTeachingMode: personalTeacher.resolveEffectiveTeachingMode,
+      sanitizeGeneratedDailyPlan: personalTeacher.sanitizeGeneratedDailyPlan,
+      validateCoachRecommendedActions: personalTeacher.validateCoachRecommendedActions,
+      validateConversationId: attachmentSecurity.validateConversationId,
+      isAllowedAttachmentFile: attachmentSecurity.isAllowedAttachmentFile,
+      verifyAttachmentAuthorization: attachmentSecurity.verifyAttachmentAuthorization,
+      validateTranslationRequestPayload: translationPolicy.validateTranslationRequestPayload,
+      buildTranslationSystemInstruction: translationPolicy.buildTranslationSystemInstruction,
+      buildTranslationUserPrompt: translationPolicy.buildTranslationUserPrompt,
+      validateStructuredTranslationPayload: translationPolicy.validateStructuredTranslationPayload,
+      computeContentHash: translationPolicy.computeContentHash,
+      attachRealtimeWebSocketServer: realtimeWs.attachRealtimeWebSocketServer,
+      createDailyApiClient: dailyServer.createDailyApiClient,
+      DailyApiError: dailyServer.DailyApiError,
+      sanitizeDailyDomain: dailyServer.sanitizeDailyDomain,
+      sanitizeDailyRoomName: dailyServer.sanitizeDailyRoomName,
+      claimDailyReward: economyEngine.claimDailyReward,
+      claimFollowerSingleBonus: economyEngine.claimFollowerSingleBonus,
+      recordActivityHeartbeat: economyEngine.recordActivityHeartbeat,
+      registerEconomyRoutes: economyRoutes.registerEconomyRoutes,
+      registerDiscoverRoutes: discoverRoutes.registerDiscoverRoutes,
+    })
+  );
+}
+
+let cachedRuntimeDepsPromise: ReturnType<typeof fetchServerRuntimeDeps> | null = null;
+function loadServerRuntimeDeps() {
+  if (!cachedRuntimeDepsPromise) {
+    cachedRuntimeDepsPromise = fetchServerRuntimeDeps();
+  }
+  return cachedRuntimeDepsPromise;
+}
 
 const DEFAULT_DEV_EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -180,6 +221,7 @@ export interface ServerAppOptions {
   };
   fallbackGeminiModel?: string;
   roomDisconnectGraceMs?: number;
+  paymentWebhookSecrets?: Partial<Record<'stripe' | 'payfast' | 'jazzcash' | 'easypaisa', string>>;
 }
 
 function parseFirestoreRestValue(val: any): any {
@@ -234,9 +276,81 @@ function toFirestoreRestValue(val: any): any {
 }
 
 export async function createApp(options: ServerAppOptions = {}) {
+  const {
+    AccessToken,
+    RoomServiceClient,
+    GoogleGenAI,
+    Type,
+    ThinkingLevel,
+    multer,
+    getAuth,
+    getFirestore,
+    FieldValue,
+    buildCoachSystemInstruction,
+    buildCoachPrompt,
+    extractPartialReplyFromJsonStream,
+    extractPartialCoachRecovery,
+    validateStructuredCoachPayload,
+    formatSseEvent,
+    classifyGeminiError,
+    retryWithBackoff,
+    resolveConfiguredFallbackModel,
+    normalizeCoachSessionContext,
+    normalizeCompanionMemory,
+    recordMistakeEvidence,
+    recordSuccessEvidence,
+    upsertCompanionMemoryItem,
+    findMatchingAcademyGrammarTopics,
+    formatPersonalLearningContextForPrompt,
+    resolveEffectiveTeachingMode,
+    sanitizeGeneratedDailyPlan,
+    validateCoachRecommendedActions,
+    validateConversationId,
+    isAllowedAttachmentFile,
+    verifyAttachmentAuthorization,
+    validateTranslationRequestPayload,
+    buildTranslationSystemInstruction,
+    buildTranslationUserPrompt,
+    validateStructuredTranslationPayload,
+    computeContentHash,
+    attachRealtimeWebSocketServer,
+    createDailyApiClient,
+    DailyApiError,
+    sanitizeDailyDomain,
+    sanitizeDailyRoomName,
+    claimDailyReward,
+    claimFollowerSingleBonus,
+    recordActivityHeartbeat,
+    registerEconomyRoutes,
+    registerDiscoverRoutes,
+  } = await loadServerRuntimeDeps();
+
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 16 * 1024 * 1024 },
+  });
+
   const app = express();
 
-  app.use(express.json({ limit: '10mb' }));
+  app.use(
+    express.json({
+      limit: '10mb',
+      verify: (req: any, _res, buf) => {
+        req.rawBody = buf.toString('utf8');
+      },
+    })
+  );
+  app.use(
+    express.urlencoded({
+      extended: true,
+      limit: '2mb',
+      verify: (req: any, _res, buf) => {
+        if (!req.rawBody) {
+          req.rawBody = buf.toString('utf8');
+        }
+      },
+    })
+  );
 
   const verifyToken =
     options.verifyIdToken ||
@@ -339,7 +453,7 @@ export async function createApp(options: ServerAppOptions = {}) {
   if (isProduction) {
     if (!isValidAttachmentSecret(rawAttachmentSecret)) {
       throw new Error(
-        '[Security Fatal]: ATTACHMENT_SECRET must be configured with a strong secret (minimum 32 characters, non-placeholder) in production.'
+        '[Security Fatal]: ATTACHMENT_SECRET must be configured with a strong secret (>= 32 characters, non-placeholder) in production.'
       );
     }
   } else if (
@@ -367,7 +481,7 @@ export async function createApp(options: ServerAppOptions = {}) {
   const allowDevLocalStorageFallback = !isProduction && requestedDevLocalFallback;
 
   const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
-  function enforceRateLimit(
+  function enforceInMemoryRateLimit(
     key: string,
     maxRequests: number,
     windowMs: number,
@@ -387,6 +501,69 @@ export async function createApp(options: ServerAppOptions = {}) {
       return false;
     }
     bucket.count += 1;
+    return true;
+  }
+
+  async function enforceRateLimit(
+    key: string,
+    maxRequests: number,
+    windowMs: number,
+    res: express.Response,
+    message: string
+  ): Promise<boolean> {
+    const db = getDb();
+    if (!db || typeof db.runTransaction !== 'function') {
+      return enforceInMemoryRateLimit(key, maxRequests, windowMs, res, message);
+    }
+
+    const bucketId = crypto.createHash('sha256').update(key).digest('hex').slice(0, 48);
+    const bucketRef = db.doc(`rateLimits/${bucketId}`);
+    const now = getNow();
+    let allowed = true;
+    let retryAfterSec = 1;
+
+    try {
+      await db.runTransaction(async (tx: any) => {
+        if (typeof tx.set !== 'function') {
+          throw new Error('ERR_FAKE_TX_NO_SET');
+        }
+        const snap = await tx.get(bucketRef);
+        const data = snap.exists ? snap.data() || {} : null;
+        if (!data || now > Number(data.resetAt || 0)) {
+          tx.set(bucketRef, {
+            keyHash: bucketId,
+            count: 1,
+            resetAt: now + windowMs,
+            updatedAtMs: now,
+          });
+          allowed = true;
+          return;
+        }
+        const count = Number(data.count || 0);
+        if (count >= maxRequests) {
+          allowed = false;
+          retryAfterSec = Math.max(1, Math.ceil((Number(data.resetAt) - now) / 1000));
+          return;
+        }
+        tx.set(
+          bucketRef,
+          {
+            count: count + 1,
+            updatedAtMs: now,
+          },
+          { merge: true }
+        );
+        allowed = true;
+      });
+    } catch {
+      return enforceInMemoryRateLimit(key, maxRequests, windowMs, res, message);
+    }
+
+    if (!allowed) {
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({ error: message });
+      return false;
+    }
     return true;
   }
 
@@ -734,6 +911,168 @@ export async function createApp(options: ServerAppOptions = {}) {
     return [];
   }
 
+  async function queryDiscoverablePublicProfilesWithFallback(
+    idToken: string,
+    limitCount = 60
+  ): Promise<Array<{ id: string; data: Record<string, any> }>> {
+    const safeLimit = Math.min(Math.max(1, limitCount), 60);
+    const db = canTryAdminFirestore(Boolean(idToken));
+    if (db) {
+      try {
+        const snap = await db
+          .collection('publicProfiles')
+          .where('profileVisibility', 'in', ['public', 'partners'])
+          .limit(safeLimit)
+          .get();
+        return snap.docs.map((d: any) => ({ id: d.id, data: d.data() || {} }));
+      } catch (adminErr: any) {
+        if (options.firestore === undefined && isAdminPermissionDenied(adminErr)) {
+          adminFirestoreDenied = true;
+        }
+        if (!idToken) throw adminErr;
+      }
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const encodedDbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId);
+    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${encodedDbId}/documents:runQuery`;
+    const restRes = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'publicProfiles' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'profileVisibility' },
+              op: 'IN',
+              value: {
+                arrayValue: {
+                  values: [{ stringValue: 'public' }, { stringValue: 'partners' }],
+                },
+              },
+            },
+          },
+          limit: safeLimit,
+        },
+      }),
+    });
+
+    if (restRes.status === 404) return [];
+    if (restRes.status === 403) {
+      const deniedErr: any = new Error('Forbidden: Permission denied querying public profiles.');
+      deniedErr.statusCode = 403;
+      throw deniedErr;
+    }
+    if (!restRes.ok) {
+      const unavailErr: any = new Error(`Firestore REST runQuery failed (${restRes.status})`);
+      unavailErr.statusCode = 503;
+      throw unavailErr;
+    }
+
+    const rows: any[] = await restRes.json();
+    return rows
+      .filter(r => r?.document?.fields)
+      .map(r => {
+        const parts = String(r.document.name || '').split('/');
+        return {
+          id: parts[parts.length - 1] || '',
+          data: parseFirestoreRestFields(r.document.fields),
+        };
+      });
+  }
+
+  async function queryDiscoverableRoomsWithFallback(
+    idToken: string,
+    limitCount = 50
+  ): Promise<Array<{ id: string; data: Record<string, any> }>> {
+    const safeLimit = Math.min(Math.max(1, limitCount), 50);
+    const db = canTryAdminFirestore(Boolean(idToken));
+    if (db) {
+      try {
+        const snap = await db.collection('rooms').limit(safeLimit).get();
+        return snap.docs.map((d: any) => ({ id: d.id, data: d.data() || {} }));
+      } catch (adminErr: any) {
+        if (options.firestore === undefined && isAdminPermissionDenied(adminErr)) {
+          adminFirestoreDenied = true;
+        }
+        if (!idToken) throw adminErr;
+      }
+    }
+
+    const projectId = firebaseConfig.projectId;
+    const encodedDbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId);
+    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${encodedDbId}/documents:runQuery`;
+    const restRes = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'rooms' }],
+          where: {
+            compositeFilter: {
+              op: 'AND',
+              filters: [
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'visibility' },
+                    op: 'EQUAL',
+                    value: { stringValue: 'public' },
+                  },
+                },
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'status' },
+                    op: 'IN',
+                    value: {
+                      arrayValue: {
+                        values: [
+                          { stringValue: 'active' },
+                          { stringValue: 'scheduled' },
+                          { stringValue: 'empty_grace_period' },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+          limit: safeLimit,
+        },
+      }),
+    });
+
+    if (restRes.status === 404) return [];
+    if (restRes.status === 403) {
+      const deniedErr: any = new Error('Forbidden: Permission denied querying discoverable rooms.');
+      deniedErr.statusCode = 403;
+      throw deniedErr;
+    }
+    if (!restRes.ok) {
+      const unavailErr: any = new Error(`Firestore REST rooms runQuery failed (${restRes.status})`);
+      unavailErr.statusCode = 503;
+      throw unavailErr;
+    }
+
+    const rows: any[] = await restRes.json();
+    return rows
+      .filter(r => r?.document?.fields)
+      .map(r => {
+        const parts = String(r.document.name || '').split('/');
+        return {
+          id: parts[parts.length - 1] || '',
+          data: parseFirestoreRestFields(r.document.fields),
+        };
+      });
+  }
+
   async function checkDirectPairBlocked(
     uidA: string,
     uidB: string,
@@ -980,7 +1319,7 @@ export async function createApp(options: ServerAppOptions = {}) {
       const authUser = await requireAuthUser(req, res);
       if (!authUser) return;
 
-      if (!enforceRateLimit(`lk_token:${authUser.uid}`, 30, 60_000, res, 'Too many LiveKit token requests. Please try again shortly.')) {
+      if (!(await enforceRateLimit(`lk_token:${authUser.uid}`, 30, 60_000, res, 'Too many LiveKit token requests. Please try again shortly.'))) {
         return;
       }
 
@@ -1176,13 +1515,13 @@ export async function createApp(options: ServerAppOptions = {}) {
       if (!authUser) return;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `daily_room:${authUser.uid}`,
           30,
           60_000,
           res,
           'Too many Daily room creation requests. Please try again shortly.'
-        )
+        ))
       ) {
         return;
       }
@@ -1271,13 +1610,13 @@ export async function createApp(options: ServerAppOptions = {}) {
       if (!authUser) return;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `daily_token:${authUser.uid}`,
           30,
           60_000,
           res,
           'Too many Daily token requests. Please try again shortly.'
-        )
+        ))
       ) {
         return;
       }
@@ -2152,13 +2491,13 @@ export async function createApp(options: ServerAppOptions = {}) {
       authUid = authUser.uid;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `ai_coach:${authUser.uid}`,
           30,
           60_000,
           res,
           'Too many requests to AI Coach. Please wait a few seconds and try again.'
-        )
+        ))
       ) {
         return;
       }
@@ -2537,13 +2876,13 @@ export async function createApp(options: ServerAppOptions = {}) {
       authUid = authUser.uid;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `ai_coach_stream:${authUser.uid}`,
           30,
           60_000,
           res,
           'Too many requests to AI Coach. Please wait a few seconds and try again.'
-        )
+        ))
       ) {
         return;
       }
@@ -3224,13 +3563,13 @@ export async function createApp(options: ServerAppOptions = {}) {
     if (!authUser) return;
 
     if (
-      !enforceRateLimit(
+      !(await enforceRateLimit(
         `ai_explain:${authUser.uid}`,
         30,
         60_000,
         res,
         'Too many AI explanation requests. Please wait a moment and try again.'
-      )
+      ))
     ) {
       return;
     }
@@ -3433,13 +3772,13 @@ Instructions:
     const input = validation.data;
 
     if (
-      !enforceRateLimit(
+      !(await enforceRateLimit(
         `ai_translate:${authUser.uid}`,
         60,
         60_000,
         res,
         'Too many translation requests. Please wait a moment and try again.'
-      )
+      ))
     ) {
       return;
     }
@@ -3743,13 +4082,13 @@ Instructions:
       if (!authUser) return;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `ai_writing:${authUser.uid}`,
           20,
           60_000,
           res,
           'Too many writing evaluation requests. Please wait a moment and try again.'
-        )
+        ))
       ) {
         return;
       }
@@ -3927,13 +4266,13 @@ CRITICAL REQUIREMENTS:
       const userId = authUser.uid;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `ai_exam_eval:${userId}`,
           20,
           60_000,
           res,
           'Too many exam practice evaluation requests. Please wait a moment and try again.'
-        )
+        ))
       ) {
         return;
       }
@@ -4143,13 +4482,13 @@ Return strictly valid JSON:
       const userId = authUser.uid;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `ai_pronunciation:${userId}`,
           20,
           60_000,
           res,
           'Too many pronunciation evaluation requests. Please try again shortly.'
-        )
+        ))
       ) {
         return;
       }
@@ -4306,13 +4645,13 @@ Return strictly valid JSON:
       const userId = authUser.uid;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `ai_plan:${userId}`,
           15,
           60_000,
           res,
           'Too many daily plan generation requests. Please try again shortly.'
-        )
+        ))
       ) {
         return;
       }
@@ -4464,13 +4803,13 @@ Rules:
       const userId = authUser.uid;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `ai_summary:${userId}`,
           20,
           60_000,
           res,
           'Too many session summary requests. Please try again shortly.'
-        )
+        ))
       ) {
         return;
       }
@@ -4693,13 +5032,13 @@ Rules:
       const clientIp = getClientIp(req);
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `otp_send_ip:${clientIp}`,
           OTP_MAX_SEND_PER_IP,
           OTP_RATE_WINDOW_MS,
           res,
           'Too many verification requests from this network. Please wait before trying again.'
-        )
+        ))
       ) {
         return;
       }
@@ -4736,13 +5075,13 @@ Rules:
       }
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `otp_send_email:${cleanEmail}`,
           OTP_MAX_SEND_PER_EMAIL,
           OTP_RATE_WINDOW_MS,
           res,
           'Too many verification codes requested for this email address. Please try again later.'
-        )
+        ))
       ) {
         return;
       }
@@ -4789,13 +5128,13 @@ Rules:
       const clientIp = getClientIp(req);
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `otp_verify_ip:${clientIp}`,
           OTP_MAX_VERIFY_PER_IP,
           OTP_RATE_WINDOW_MS,
           res,
           'Too many verification attempts. Please wait before trying again.'
-        )
+        ))
       ) {
         return;
       }
@@ -5548,7 +5887,7 @@ Rules:
    * Periodic worker to find and process pending cleanups.
    */
   async function processPendingCleanups() {
-    if (backgroundIamDisabled) return;
+    if (backgroundIamDisabled || adminFirestoreDenied) return;
     const db = getDb();
     if (!db) return;
     const roomsCol = db.collection('rooms');
@@ -5604,6 +5943,7 @@ Rules:
         String(err?.message || '').includes('Missing or insufficient permissions')
       ) {
         backgroundIamDisabled = true;
+        adminFirestoreDenied = true;
         if (!backgroundIamLogged) {
           backgroundIamLogged = true;
           console.warn(
@@ -6369,13 +6709,13 @@ Rules:
       const uid = authUser.uid;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `media_sign:${uid}`,
           30,
           60_000,
           res,
           'Too many media upload signature requests. Please try again shortly.'
-        )
+        ))
       ) {
         return;
       }
@@ -6542,35 +6882,95 @@ Rules:
     }
   });
 
-  const DAILY_ACTIVITY_REQUIRED_MS = 30 * 60 * 1000;
-  const MAX_ACTIVITY_HEARTBEAT_DELTA_MS = 90 * 1000;
-  const ALLOWED_ACTIVITY_SESSION_TYPES = new Set(['voice_room', 'app', 'learning', 'practice']);
   const rewardLocks = new Map<string, Promise<void>>();
 
   async function withRewardLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
     const prev = rewardLocks.get(lockKey) || Promise.resolve();
-    let release!: () => void;
+    let releaseLocal!: () => void;
     const next = new Promise<void>(resolve => {
-      release = resolve;
+      releaseLocal = resolve;
     });
     const chained = prev.then(() => next, () => next);
     rewardLocks.set(lockKey, chained);
     await prev.catch(() => {});
+
+    const db = getDb();
+    let lockRef: any = null;
+    let ownerToken = '';
+    let acquiredDistributed = false;
+
     try {
+      if (db && typeof db.runTransaction === 'function') {
+        const lockDocId = crypto.createHash('sha256').update(lockKey).digest('hex').slice(0, 48);
+        lockRef = db.doc(`distributedLocks/${lockDocId}`);
+        ownerToken = crypto.randomBytes(12).toString('hex');
+        const leaseTtlMs = 15_000;
+        const maxWaitMs = 10_000;
+        const startWallMs = Date.now();
+
+        while (!acquiredDistributed) {
+          let txSupported = true;
+          let gotLease = false;
+          try {
+            await db.runTransaction(async (tx: any) => {
+              if (typeof tx.set !== 'function') {
+                txSupported = false;
+                return;
+              }
+              const now = getNow();
+              const snap = await tx.get(lockRef);
+              const existing = snap.exists ? snap.data() || {} : null;
+              if (!existing || Number(existing.expiresAtMs || 0) <= now || existing.ownerToken === ownerToken) {
+                tx.set(lockRef, {
+                  lockKey,
+                  ownerToken,
+                  expiresAtMs: now + leaseTtlMs,
+                  acquiredAtMs: now,
+                });
+                gotLease = true;
+              }
+            });
+          } catch {
+            txSupported = false;
+          }
+
+          if (!txSupported) {
+            break;
+          }
+          if (gotLease) {
+            acquiredDistributed = true;
+            break;
+          }
+          if (Date.now() - startWallMs >= maxWaitMs) {
+            const err: any = new Error('Resource is currently busy. Please retry.');
+            err.statusCode = 409;
+            err.code = 'lock_timeout';
+            throw err;
+          }
+          await new Promise(resolve => setTimeout(resolve, 15 + Math.floor(Math.random() * 15)));
+        }
+      }
+
       return await fn();
     } finally {
-      release();
+      if (acquiredDistributed && lockRef && db && typeof db.runTransaction === 'function') {
+        try {
+          await db.runTransaction(async (tx: any) => {
+            if (typeof tx.delete !== 'function') return;
+            const snap = await tx.get(lockRef);
+            if (snap.exists && snap.data()?.ownerToken === ownerToken) {
+              tx.delete(lockRef);
+            }
+          });
+        } catch {
+          // Best-effort lease release; expires via TTL otherwise
+        }
+      }
+      releaseLocal();
       if (rewardLocks.get(lockKey) === chained) {
         rewardLocks.delete(lockKey);
       }
     }
-  }
-
-  function createRewardHttpError(statusCode: number, message: string, code?: string) {
-    const err: any = new Error(message);
-    err.statusCode = statusCode;
-    if (code) err.code = code;
-    return err;
   }
 
   app.post('/api/rewards/activity-heartbeat', async (req, res) => {
@@ -6590,17 +6990,16 @@ Rules:
       }
 
       const rawSessionType = typeof body.sessionType === 'string' ? body.sessionType.trim() : 'app';
-      const sessionType = ALLOWED_ACTIVITY_SESSION_TYPES.has(rawSessionType) ? rawSessionType : 'app';
-      const sessionId = isValidSafeId(body.sessionId) ? body.sessionId.trim() : 'default_session';
+      const rawSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `reward_hb:${userId}`,
           60,
           60_000,
           res,
           'Too many activity heartbeats. Please wait a moment.'
-        )
+        ))
       ) {
         return;
       }
@@ -6610,71 +7009,15 @@ Rules:
         return res.status(503).json({ error: 'Rewards database unavailable.' });
       }
 
-      const nowMs = getNow();
-      const dayId = new Date(nowMs).toISOString().split('T')[0];
-      const userRef = db.doc(`users/${userId}`);
-      const activityRef = db.doc(`users/${userId}/dailyActivity/${dayId}`);
-
-      const result = await withRewardLock(`activity:${userId}:${dayId}`, () =>
-        db.runTransaction(async (transaction: Transaction) => {
-          const userDoc = await transaction.get(userRef);
-          if (!userDoc.exists) {
-            throw createRewardHttpError(404, 'User profile not found.');
-          }
-
-          const activityDoc = await transaction.get(activityRef);
-          const existingData = activityDoc.exists ? activityDoc.data() || {} : {};
-          const prevActiveMillis =
-            typeof existingData.activeMillis === 'number' && Number.isFinite(existingData.activeMillis)
-              ? Math.max(0, existingData.activeMillis)
-              : 0;
-          const prevHeartbeatMs =
-            typeof existingData.lastHeartbeatAtMs === 'number' && Number.isFinite(existingData.lastHeartbeatAtMs)
-              ? existingData.lastHeartbeatAtMs
-              : null;
-
-          // Strictly server-clock elapsed time since last server heartbeat, clamped to prevent idle/spoof jumps
-          let addedMillis = 0;
-          if (rawAction !== 'start' && prevHeartbeatMs !== null && nowMs > prevHeartbeatMs) {
-            addedMillis = Math.min(nowMs - prevHeartbeatMs, MAX_ACTIVITY_HEARTBEAT_DELTA_MS);
-          }
-
-          const nextActiveMillis = prevActiveMillis + addedMillis;
-
-          transaction.set(
-            activityRef,
-            {
-              dayId,
-              userId,
-              activeMillis: nextActiveMillis,
-              lastHeartbeatAtMs: nowMs,
-              lastAction: rawAction,
-              lastSessionId: sessionId,
-              lastSessionType: sessionType,
-              updatedAt: FieldValue.serverTimestamp(),
-            },
-            { merge: true }
-          );
-
-          const userUpdates: Record<string, any> = {
-            isOnline: rawAction !== 'stop',
-            lastActiveAt: FieldValue.serverTimestamp(),
-            updatedAt: FieldValue.serverTimestamp(),
-          };
-          if (addedMillis > 0) {
-            userUpdates.totalActiveTimeMillis = FieldValue.increment(addedMillis);
-          }
-          transaction.update(userRef, userUpdates);
-
-          return {
-            dayId,
-            activeMillis: nextActiveMillis,
-            addedMillis,
-            requiredMillis: DAILY_ACTIVITY_REQUIRED_MS,
-            eligible: nextActiveMillis >= DAILY_ACTIVITY_REQUIRED_MS,
-          };
-        })
-      );
+      const result = await recordActivityHeartbeat({
+        db,
+        userId,
+        action: rawAction as 'start' | 'heartbeat' | 'stop',
+        sessionId: rawSessionId,
+        sessionType: rawSessionType,
+        nowMs: getNow(),
+        withLock: withRewardLock,
+      });
 
       return res.json({ success: true, ...result });
     } catch (err: any) {
@@ -6683,7 +7026,7 @@ Rules:
         return res.status(503).json({ error: 'Rewards service is temporarily unavailable.' });
       }
       if (typeof err?.statusCode === 'number') {
-        return res.status(err.statusCode).json({ error: err.message });
+        return res.status(err.statusCode).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
       }
       console.error('[Activity Heartbeat Error]:', err?.message || err);
       return res.status(500).json({ error: 'Failed to record activity heartbeat.' });
@@ -6705,13 +7048,13 @@ Rules:
       }
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `reward_claim:${userId}`,
           10,
           60_000,
           res,
           'Too many daily reward claim attempts. Please try again shortly.'
-        )
+        ))
       ) {
         return;
       }
@@ -6721,64 +7064,18 @@ Rules:
         return res.status(503).json({ error: 'Rewards database unavailable.' });
       }
 
-      const nowMs = getNow();
-      const dayId = new Date(nowMs).toISOString().split('T')[0];
-      const userRef = db.doc(`users/${userId}`);
-      const claimRef = db.doc(`users/${userId}/dailyClaims/${dayId}`);
-      const activityRef = db.doc(`users/${userId}/dailyActivity/${dayId}`);
+      const result = await claimDailyReward({
+        db,
+        userId,
+        nowMs: getNow(),
+        withLock: withRewardLock,
+      });
 
-      await withRewardLock(`daily_claim:${userId}:${dayId}`, () =>
-        db.runTransaction(async (transaction: Transaction) => {
-          const userDoc = await transaction.get(userRef);
-          if (!userDoc.exists) {
-            throw createRewardHttpError(404, 'User profile not found.');
-          }
-
-          const claimDoc = await transaction.get(claimRef);
-          if (claimDoc.exists) {
-            throw createRewardHttpError(409, 'Already claimed reward today', 'already_claimed');
-          }
-
-          // Authoritative server-side daily active time (never trust client-supplied totalActiveTimeMillis)
-          const activityDoc = await transaction.get(activityRef);
-          const serverActiveMillis = activityDoc.exists
-            ? Number(activityDoc.data()?.activeMillis || 0)
-            : 0;
-
-          if (!Number.isFinite(serverActiveMillis) || serverActiveMillis < DAILY_ACTIVITY_REQUIRED_MS) {
-            const minsRecorded = Math.floor(Math.max(0, serverActiveMillis || 0) / 60_000);
-            throw createRewardHttpError(
-              400,
-              `Insufficient verified active time today (${minsRecorded}/30 mins recorded).`,
-              'insufficient_activity'
-            );
-          }
-
-          const txRef = db.collection(`users/${userId}/transactions`).doc();
-
-          transaction.set(claimRef, {
-            dayId,
-            userId,
-            verifiedActiveMillis: serverActiveMillis,
-            diamondsEarned: 5,
-            claimedAt: FieldValue.serverTimestamp(),
-          });
-          transaction.set(txRef, {
-            id: txRef.id,
-            userId,
-            amount: 5,
-            type: 'daily_activity',
-            description: 'Daily activity reward for 30+ mins of practice',
-            timestamp: FieldValue.serverTimestamp(),
-          });
-          transaction.update(userRef, {
-            diamondsBalance: FieldValue.increment(5),
-            updatedAt: FieldValue.serverTimestamp(),
-          });
-        })
-      );
-
-      return res.json({ success: true, message: 'Reward claimed successfully', diamondsEarned: 5 });
+      return res.json({
+        success: true,
+        message: 'Reward claimed successfully',
+        diamondsEarned: result.diamondsEarned,
+      });
     } catch (err: any) {
       if (isAdminPermissionDenied(err)) {
         console.error('[Reward Claim Error]: Firestore Admin permission denied.');
@@ -6796,7 +7093,6 @@ Rules:
     try {
       const authUser = await requireAuthUser(req, res);
       if (!authUser) return;
-      // Authenticated caller IS the follower; never derive followerUid from untrusted request body
       const followerUid = authUser.uid;
 
       const body = req.body || {};
@@ -6814,13 +7110,13 @@ Rules:
       }
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `reward_follower:${followerUid}`,
           20,
           60_000,
           res,
           'Too many follower reward requests. Please try again shortly.'
-        )
+        ))
       ) {
         return;
       }
@@ -6830,69 +7126,18 @@ Rules:
         return res.status(503).json({ error: 'Rewards database unavailable.' });
       }
 
-      const rewardKey = `follower_${followerUid}`;
-      const rewardRef = db.doc(`users/${targetUserId}/followerRewards/${rewardKey}`);
-      const targetUserRef = db.doc(`users/${targetUserId}`);
-      const followingRef = db.doc(`users/${followerUid}/following/${targetUserId}`);
-      const followerRecordRef = db.doc(`users/${targetUserId}/followers/${followerUid}`);
-      const targetBlockedFollowerRef = db.doc(`users/${targetUserId}/blocks/${followerUid}`);
-      const followerBlockedTargetRef = db.doc(`users/${followerUid}/blocks/${targetUserId}`);
+      const result = await claimFollowerSingleBonus({
+        db,
+        followerUid,
+        targetUserId,
+        withLock: withRewardLock,
+      });
 
-      await withRewardLock(`follower_reward:${targetUserId}:${followerUid}`, () =>
-        db.runTransaction(async (transaction: Transaction) => {
-          const [
-            targetUserDoc,
-            rewardDoc,
-            followingDoc,
-            followerDoc,
-            targetBlockedDoc,
-            followerBlockedDoc,
-          ] = await Promise.all([
-            transaction.get(targetUserRef),
-            transaction.get(rewardRef),
-            transaction.get(followingRef),
-            transaction.get(followerRecordRef),
-            transaction.get(targetBlockedFollowerRef),
-            transaction.get(followerBlockedTargetRef),
-          ]);
-
-          if (!targetUserDoc.exists) {
-            throw createRewardHttpError(404, 'Target user not found.');
-          }
-          if (targetBlockedDoc.exists || followerBlockedDoc.exists) {
-            throw createRewardHttpError(403, 'Follower reward is not allowed between blocked users.');
-          }
-          if (rewardDoc.exists) {
-            throw createRewardHttpError(409, 'Reward already claimed for this follower', 'already_claimed');
-          }
-          if (!followingDoc.exists || !followerDoc.exists) {
-            throw createRewardHttpError(400, 'No valid follow relationship found');
-          }
-
-          const txRef = db.collection(`users/${targetUserId}/transactions`).doc();
-
-          transaction.set(rewardRef, {
-            followerUid,
-            targetUserId,
-            diamondsEarned: 1,
-            createdAt: FieldValue.serverTimestamp(),
-          });
-          transaction.set(txRef, {
-            id: txRef.id,
-            userId: targetUserId,
-            amount: 1,
-            type: 'follower_reward',
-            description: 'Bonus Diamond for gaining a new follower',
-            timestamp: FieldValue.serverTimestamp(),
-          });
-          transaction.update(targetUserRef, {
-            diamondsBalance: FieldValue.increment(1),
-            updatedAt: FieldValue.serverTimestamp(),
-          });
-        })
-      );
-
-      return res.json({ success: true, message: 'Follower reward processed', diamondsEarned: 1 });
+      return res.json({
+        success: true,
+        message: 'Follower reward processed',
+        diamondsEarned: result.diamondsEarned,
+      });
     } catch (err: any) {
       if (isAdminPermissionDenied(err)) {
         console.error('[Follower Reward Error]: Firestore Admin permission denied.');
@@ -6904,6 +7149,30 @@ Rules:
       console.error('[Follower Reward Error]:', err?.message || err);
       return res.status(500).json({ error: 'Failed to process follower reward' });
     }
+  });
+
+  registerEconomyRoutes({
+    app,
+    getDb,
+    getNow,
+    requireAuthUser,
+    withLock: withRewardLock,
+    enforceRateLimit,
+    isAdminPermissionDenied,
+    paymentWebhookSecrets: options.paymentWebhookSecrets,
+    isProduction,
+  });
+
+  registerDiscoverRoutes({
+    app,
+    getNow,
+    requireAuthUser,
+    enforceRateLimit,
+    fetchFirestoreDocWithFallback,
+    fetchCollectionDocsWithFallback,
+    queryDiscoverablePublicProfilesWithFallback,
+    queryDiscoverableRoomsWithFallback,
+    isAdminPermissionDenied,
   });
 
   // ----------------------------------------------------
@@ -7297,13 +7566,13 @@ Rules:
       const senderUid = authUser.uid;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `msg_send:${senderUid}`,
           60,
           60_000,
           res,
           'Too many messages sent. Please slow down and try again.'
-        )
+        ))
       ) {
         return;
       }
@@ -7535,7 +7804,7 @@ Rules:
       if (!authUser) return;
       const recipientUid = authUser.uid;
 
-      if (!enforceRateLimit(`msg_ack:${recipientUid}`, 120, 60_000, res, 'Too many delivery acknowledgements.')) {
+      if (!(await enforceRateLimit(`msg_ack:${recipientUid}`, 120, 60_000, res, 'Too many delivery acknowledgements.'))) {
         return;
       }
 
@@ -7611,7 +7880,7 @@ Rules:
       if (!authUser) return;
       const readerUid = authUser.uid;
 
-      if (!enforceRateLimit(`msg_read:${readerUid}`, 120, 60_000, res, 'Too many read-receipt updates.')) {
+      if (!(await enforceRateLimit(`msg_read:${readerUid}`, 120, 60_000, res, 'Too many read-receipt updates.'))) {
         return;
       }
 
@@ -7695,7 +7964,7 @@ Rules:
       if (!authUser) return;
       const callerUid = authUser.uid;
 
-      if (!enforceRateLimit(`msg_del:${callerUid}`, 60, 60_000, res, 'Too many message deletion requests.')) {
+      if (!(await enforceRateLimit(`msg_del:${callerUid}`, 60, 60_000, res, 'Too many message deletion requests.'))) {
         return;
       }
 
@@ -7777,7 +8046,7 @@ Rules:
       if (!authUser) return;
       const senderUid = authUser.uid;
 
-      if (!enforceRateLimit(`inv_send:${senderUid}`, 30, 60_000, res, 'Too many invitation requests.')) {
+      if (!(await enforceRateLimit(`inv_send:${senderUid}`, 30, 60_000, res, 'Too many invitation requests.'))) {
         return;
       }
 
@@ -7869,7 +8138,7 @@ Rules:
       if (!authUser) return;
       const callerUid = authUser.uid;
 
-      if (!enforceRateLimit(`inv_resp:${callerUid}`, 60, 60_000, res, 'Too many invitation responses.')) {
+      if (!(await enforceRateLimit(`inv_resp:${callerUid}`, 60, 60_000, res, 'Too many invitation responses.'))) {
         return;
       }
 
@@ -7985,7 +8254,7 @@ Rules:
       if (!authUser) return;
       const callerUid = authUser.uid;
 
-      if (!enforceRateLimit(`inv_rev:${callerUid}`, 30, 60_000, res, 'Too many permission revocation requests.')) {
+      if (!(await enforceRateLimit(`inv_rev:${callerUid}`, 30, 60_000, res, 'Too many permission revocation requests.'))) {
         return;
       }
 
@@ -8041,7 +8310,7 @@ Rules:
       if (!authUser) return;
       const callerUid = authUser.uid;
 
-      if (!enforceRateLimit(`msg_del_chat:${callerUid}`, 30, 60_000, res, 'Too many conversation deletion requests.')) {
+      if (!(await enforceRateLimit(`msg_del_chat:${callerUid}`, 30, 60_000, res, 'Too many conversation deletion requests.'))) {
         return;
       }
 
@@ -8096,13 +8365,13 @@ Rules:
       const senderUid = authUser.uid;
 
       if (
-        !enforceRateLimit(
+        !(await enforceRateLimit(
           `push:${senderUid}`,
           30,
           60_000,
           res,
           'Too many push notification requests. Please wait a moment.'
-        )
+        ))
       ) {
         return;
       }
@@ -8678,8 +8947,14 @@ Rules:
         res.sendFile(path.resolve('dist/index.html'));
       });
     } else {
+      const { createServer: createViteServer } = await import('vite');
+      const disableHmr = process.env.DISABLE_HMR === 'true';
       const vite = await createViteServer({
-        server: { middlewareMode: true, host: '0.0.0.0' },
+        server: {
+          middlewareMode: true,
+          host: '0.0.0.0',
+          ...(disableHmr ? { hmr: false, ws: false } : {}),
+        },
         appType: 'spa',
       });
       app.use(vite.middlewares);
@@ -8717,14 +8992,90 @@ Rules:
   return app;
 }
 
+function resolveListenConfig(): { port: number; host: string } {
+  const argv = process.argv.slice(2);
+  let cliPort: number | undefined;
+  let cliHost: string | undefined;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--port' && argv[i + 1]) {
+      const parsed = Number(argv[i + 1]);
+      if (Number.isFinite(parsed) && parsed > 0) cliPort = parsed;
+      i += 1;
+    } else if (arg.startsWith('--port=')) {
+      const parsed = Number(arg.slice('--port='.length));
+      if (Number.isFinite(parsed) && parsed > 0) cliPort = parsed;
+    } else if (arg === '--host' && argv[i + 1]) {
+      cliHost = argv[i + 1];
+      i += 1;
+    } else if (arg.startsWith('--host=')) {
+      cliHost = arg.slice('--host='.length);
+    }
+  }
+  return {
+    port: cliPort ?? Number(process.env.PORT || 3000),
+    host: cliHost || process.env.HOST || '0.0.0.0',
+  };
+}
+
 export async function startServer() {
-  delete process.env.PORT;
-  const PORT = 3000;
-  const app = await createApp();
-  const httpServer = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`NixTalk server listening on http://0.0.0.0:${PORT}`);
+  const { port: PORT, host: HOST } = resolveListenConfig();
+  let appInstance: express.Express | null = null;
+  let initError: unknown = null;
+
+  const appPromise = createApp()
+    .then(app => {
+      appInstance = app;
+      return app;
+    })
+    .catch(err => {
+      initError = err;
+      throw err;
+    });
+
+  // Bind the HTTP port immediately so container / dev-server health probes succeed
+  // while Vite middleware finishes attaching in the background.
+  const httpServer = http.createServer((req, res) => {
+    if (appInstance) {
+      appInstance(req, res);
+      return;
+    }
+    const urlPath = (req.url || '').split('?')[0];
+    if (urlPath === '/api/health' && !initError) {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ ok: true, status: 'starting', timestamp: Date.now() }));
+      return;
+    }
+    appPromise
+      .then(app => app(req, res))
+      .catch(() => {
+        if (!res.headersSent) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ error: 'Server failed to initialize.' }));
+        }
+      });
   });
-  app.locals.attachRealtimeWs?.(httpServer);
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: unknown) => reject(err);
+    httpServer.once('error', onError);
+    httpServer.listen(PORT, HOST, () => {
+      httpServer.off('error', onError);
+      console.log(`NixTalk server listening on http://${HOST}:${PORT}`);
+      resolve();
+    });
+  });
+
+  try {
+    const app = await appPromise;
+    app.locals.attachRealtimeWs?.(httpServer);
+  } catch (err) {
+    httpServer.close();
+    throw err;
+  }
+
   return httpServer;
 }
 

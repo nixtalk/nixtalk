@@ -2,6 +2,49 @@ import { auth, db, storage } from './firebase';
 import { updateProfile } from 'firebase/auth';
 import { doc, setDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { ref, uploadBytes, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
+export {
+  getOptimizedCloudinaryUrl,
+  getOptimizedCloudinaryVideoPoster,
+  isCloudinaryDeliveryUrl,
+  type CloudinaryTransformPreset,
+} from './cloudinaryUrl';
+
+const RECENT_UPLOAD_TTL_MS = 5 * 60 * 1000;
+const RECENT_UPLOAD_MAX_ENTRIES = 100;
+const recentUploadsCache = new Map<string, { attachment: MediaAttachment; expiresAt: number }>();
+const inFlightUploadsCache = new Map<string, Promise<MediaAttachment>>();
+
+export function buildUploadFingerprint(conversationId: string, file: File): string {
+  return `${conversationId}:${file.name}:${file.size}:${file.lastModified || 0}:${file.type || ''}`;
+}
+
+export function clearRecentUploadCache(): void {
+  recentUploadsCache.clear();
+  inFlightUploadsCache.clear();
+}
+
+function getCachedRecentUpload(key: string, nowMs = Date.now()): MediaAttachment | null {
+  const entry = recentUploadsCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= nowMs) {
+    recentUploadsCache.delete(key);
+    return null;
+  }
+  return entry.attachment;
+}
+
+function setCachedRecentUpload(key: string, attachment: MediaAttachment, nowMs = Date.now()): void {
+  if (recentUploadsCache.size >= RECENT_UPLOAD_MAX_ENTRIES) {
+    for (const [k, v] of recentUploadsCache.entries()) {
+      if (v.expiresAt <= nowMs) recentUploadsCache.delete(k);
+    }
+    if (recentUploadsCache.size >= RECENT_UPLOAD_MAX_ENTRIES) {
+      const oldestKey = recentUploadsCache.keys().next().value;
+      if (oldestKey) recentUploadsCache.delete(oldestKey);
+    }
+  }
+  recentUploadsCache.set(key, { attachment, expiresAt: nowMs + RECENT_UPLOAD_TTL_MS });
+}
 
 export interface UploadResult {
   downloadURL: string;
@@ -9,6 +52,53 @@ export interface UploadResult {
   publicId?: string;
   resourceType?: string;
   notice?: string;
+}
+
+/**
+ * Compresses oversized profile photos (>150 KB) to <=512px JPEG before uploading to Cloudinary
+ * so avatars upload fast and conserve storage/bandwidth credits while keeping visual crispness.
+ */
+export async function compressProfilePhotoIfNeeded(file: File): Promise<File> {
+  if (!file || file.size <= 150 * 1024) return file;
+  const mime = (file.type || '').toLowerCase().trim().split(';')[0];
+  if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/bmp'].includes(mime)) {
+    return file;
+  }
+  if (typeof document === 'undefined' || typeof createImageBitmap === 'undefined') {
+    return file;
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const maxDim = 512;
+    let { width, height } = bitmap;
+    if (width > maxDim || height > maxDim) {
+      const ratio = Math.min(maxDim / width, maxDim / height);
+      width = Math.max(1, Math.round(width * ratio));
+      height = Math.max(1, Math.round(height * ratio));
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      bitmap.close();
+      return file;
+    }
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.82)
+    );
+    if (blob && blob.size < file.size) {
+      const baseName = file.name && /\.[^.]+$/.test(file.name)
+        ? file.name.replace(/\.[^.]+$/, '')
+        : file.name || `avatar_${Date.now()}`;
+      return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+    }
+  } catch (err) {
+    console.warn('[Avatar Compression Notice]:', err);
+  }
+  return file;
 }
 
 /**
@@ -67,9 +157,11 @@ export async function uploadProfilePhoto(
     throw new Error('Forbidden: Profile photo can only be uploaded for your own account.');
   }
 
+  const preparedPhoto = await compressProfilePhotoIfNeeded(file);
+
   try {
-    console.log(`[Photo Upload]: Initiating authenticated signed upload (${file.size} bytes)...`);
-    const result = await uploadProfilePhotoToCloudinary(file, onProgress, uid);
+    console.log(`[Photo Upload]: Initiating authenticated signed upload (${preparedPhoto.size} bytes)...`);
+    const result = await uploadProfilePhotoToCloudinary(preparedPhoto, onProgress, uid);
     console.log(`[Photo Upload]: Cloudinary upload succeeded!`);
     return result;
   } catch (err: any) {
@@ -86,7 +178,7 @@ export async function uploadProfilePhoto(
         const base64Data = await new Promise<string>((resolve, reject) => {
           reader.onload = () => resolve(reader.result as string);
           reader.onerror = () => reject(new Error('Failed to read image file.'));
-          reader.readAsDataURL(file);
+          reader.readAsDataURL(preparedPhoto);
         });
 
         const idToken = await auth.currentUser?.getIdToken();
@@ -103,7 +195,7 @@ export async function uploadProfilePhoto(
           body: JSON.stringify({
             uid,
             imageBase64: base64Data,
-            mimeType: lowerMime || 'image/jpeg',
+            mimeType: (preparedPhoto.type || lowerMime || 'image/jpeg').toLowerCase().trim().split(';')[0],
           }),
         });
 
@@ -875,68 +967,91 @@ export async function uploadMessageAttachment(
   }
 
   // 3. Optimize large gallery images so mobile photos upload near-instantly
-  const file = type === 'image' ? await compressImageIfNeeded(rawFile) : rawFile;
+  const uploadFingerprint = buildUploadFingerprint(conversationId, rawFile);
+  const cachedDuplicate = getCachedRecentUpload(uploadFingerprint);
+  if (cachedDuplicate) {
+    if (onProgress) onProgress(100);
+    return cachedDuplicate;
+  }
 
-  const formattedSize = file.size >= 1024 * 1024
-    ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
-    : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+  const existingInFlight = inFlightUploadsCache.get(uploadFingerprint);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
 
-  const effectiveMimeType = file.type || mimeType;
+  const uploadPromise = (async (): Promise<MediaAttachment> => {
+    const file = type === 'image' ? await compressImageIfNeeded(rawFile) : rawFile;
 
-  // 4. Strategy 1 (Primary): Signed Cloudinary Upload
-  try {
-    const cloudResult = await uploadMediaSigned(
-      file,
-      'nixtalk_chats',
-      onProgress,
-      conversationId,
-      undefined,
-      onTask
-    );
-    return {
-      type,
-      url: cloudResult.downloadURL,
-      name: file.name,
-      size: formattedSize,
-      ...(cloudResult.publicId ? { publicId: cloudResult.publicId } : {}),
-      ...(cloudResult.resourceType ? { resourceType: cloudResult.resourceType } : {}),
-    };
-  } catch (cloudErr: any) {
-    const msg = String(cloudErr?.message || '');
-    const lowerMsg = msg.toLowerCase();
-    const errStatus = typeof cloudErr?.status === 'number' ? cloudErr.status : 0;
-    const isCanceled =
-      lowerMsg.includes('canceled') ||
-      lowerMsg.includes('cancelled');
-    const isHardRejection =
-      [400, 401, 403, 429].includes(errStatus) ||
-      lowerMsg.includes('forbidden') ||
-      lowerMsg.includes('permission denied') ||
-      lowerMsg.includes('unauthorized') ||
-      lowerMsg.includes('not a participant') ||
-      lowerMsg.includes('not an active member') ||
-      lowerMsg.includes('blocked') ||
-      lowerMsg.includes('must be authenticated');
-    if (isCanceled || isHardRejection) {
-      throw cloudErr;
+    const formattedSize = file.size >= 1024 * 1024
+      ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+
+    const effectiveMimeType = file.type || mimeType;
+
+    // 4. Strategy 1 (Primary): Signed Cloudinary Upload
+    try {
+      const cloudResult = await uploadMediaSigned(
+        file,
+        'nixtalk_chats',
+        onProgress,
+        conversationId,
+        undefined,
+        onTask
+      );
+      const attachment: MediaAttachment = {
+        type,
+        url: cloudResult.downloadURL,
+        name: file.name,
+        size: formattedSize,
+        ...(cloudResult.publicId ? { publicId: cloudResult.publicId } : {}),
+        ...(cloudResult.resourceType ? { resourceType: cloudResult.resourceType } : {}),
+      };
+      setCachedRecentUpload(uploadFingerprint, attachment);
+      return attachment;
+    } catch (cloudErr: any) {
+      const msg = String(cloudErr?.message || '');
+      const lowerMsg = msg.toLowerCase();
+      const errStatus = typeof cloudErr?.status === 'number' ? cloudErr.status : 0;
+      const isCanceled =
+        lowerMsg.includes('canceled') ||
+        lowerMsg.includes('cancelled');
+      const isHardRejection =
+        [400, 401, 403, 429].includes(errStatus) ||
+        lowerMsg.includes('forbidden') ||
+        lowerMsg.includes('permission denied') ||
+        lowerMsg.includes('unauthorized') ||
+        lowerMsg.includes('not a participant') ||
+        lowerMsg.includes('not an active member') ||
+        lowerMsg.includes('blocked') ||
+        lowerMsg.includes('must be authenticated');
+      if (isCanceled || isHardRejection) {
+        throw cloudErr;
+      }
+      console.warn('[Attachment Upload Notice]: Cloudinary unavailable, trying App Server multipart upload:', msg);
     }
-    console.warn('[Attachment Upload Notice]: Cloudinary unavailable, trying App Server multipart upload:', msg);
-  }
 
-  // 5. Strategy 2 (Fallback): Multipart/form-data streaming upload to App Server
-  try {
-    const serverResult = await uploadAttachmentViaAppServer(file, conversationId, effectiveMimeType, onProgress, onTask);
-    return {
-      type,
-      url: serverResult.downloadURL,
-      name: file.name,
-      size: formattedSize,
-    };
-  } catch (serverErr: any) {
-    if (serverErr?.message?.includes('canceled')) throw serverErr;
-    console.error('[Attachment Upload Error]: All upload endpoints failed:', serverErr);
-    throw new Error(serverErr?.message || 'Upload failed. Please check your internet connection and tap Retry.');
-  }
+    // 5. Strategy 2 (Fallback): Multipart/form-data streaming upload to App Server
+    try {
+      const serverResult = await uploadAttachmentViaAppServer(file, conversationId, effectiveMimeType, onProgress, onTask);
+      const attachment: MediaAttachment = {
+        type,
+        url: serverResult.downloadURL,
+        name: file.name,
+        size: formattedSize,
+      };
+      setCachedRecentUpload(uploadFingerprint, attachment);
+      return attachment;
+    } catch (serverErr: any) {
+      if (serverErr?.message?.includes('canceled')) throw serverErr;
+      console.error('[Attachment Upload Error]: All upload endpoints failed:', serverErr);
+      throw new Error(serverErr?.message || 'Upload failed. Please check your internet connection and tap Retry.');
+    }
+  })().finally(() => {
+    inFlightUploadsCache.delete(uploadFingerprint);
+  });
+
+  inFlightUploadsCache.set(uploadFingerprint, uploadPromise);
+  return uploadPromise;
 }
 
 export function extractCloudinaryAssetFromUrl(downloadUrl: string): {

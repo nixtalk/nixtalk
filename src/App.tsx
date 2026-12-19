@@ -139,6 +139,9 @@ function AppContent() {
 
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [selectedVoiceRoomId, setSelectedVoiceRoomId] = useState<string | null>(null);
+  const [discoverRoomCategory, setDiscoverRoomCategory] = useState<string | null>(null);
+  const [openCreateRoomSignal, setOpenCreateRoomSignal] = useState<number>(0);
+  const [liveActiveRoomsCount, setLiveActiveRoomsCount] = useState<number>(0);
   const [isMobileChatThreadOpen, setIsMobileChatThreadOpen] = useState(false);
   const [isInActiveVoiceRoom, setIsInActiveVoiceRoom] = useState(false);
   const [mobileSettingsShell, setMobileSettingsShell] = useState<MobileShellOverride | null>(null);
@@ -217,6 +220,8 @@ function AppContent() {
       setDemoMode(false);
       setDemoUserProfile(defaultMockUserProfile);
       setConversations([]);
+      setRooms([]);
+      setCommunities([]);
     }
   }, [user, demoMode]);
 
@@ -322,8 +327,10 @@ function AppContent() {
   const [conversationsLoaded, setConversationsLoaded] = useState<boolean>(false);
   const [conversationsError, setConversationsError] = useState<string | null>(null);
   const [liveUnreadCount, setLiveUnreadCount] = useState<number>(0);
-  const [rooms, setRooms] = useState<VoiceRoom[]>(initialVoiceRooms);
-  const [communities, setCommunities] = useState<Community[]>(initialCommunities);
+  const [rooms, setRooms] = useState<VoiceRoom[]>(() => (demoMode ? initialVoiceRooms : []));
+  const [communities, setCommunities] = useState<Community[]>(() =>
+    demoMode ? initialCommunities : []
+  );
 
   // Global Firestore conversation, notification, and invitation listeners — STRICTLY verified users only
   useEffect(() => {
@@ -472,7 +479,7 @@ function AppContent() {
           interests: userProfile?.interests || ['Culture'],
           hoursSpoken: userProfile?.hoursSpoken || 0,
           streakDays: typeof userProfile?.streakDays === 'number' ? userProfile.streakDays : 0,
-          diamondsBalance: userProfile?.diamondsBalance || 0,
+          diamondsBalance: userProfile?.spendableDiamondBalance ?? userProfile?.diamondsBalance ?? 0,
           socialLinks: userProfile?.socialLinks,
           onboardingCompleted: Boolean(userProfile?.onboardingCompleted),
           messagePrivacy: userProfile?.messagePrivacy || 'mutual_followers',
@@ -762,8 +769,9 @@ function AppContent() {
     }
   };
 
-  // Handler: Reset mock data
+  // Handler: Reset mock data (Demo Preview Mode only)
   const handleResetData = () => {
+    if (!demoMode) return;
     setConversations(initialConversations);
     setRooms(initialVoiceRooms);
     setCommunities(initialCommunities);
@@ -773,6 +781,10 @@ function AppContent() {
     setDemoMode(false);
     setDemoUserProfile(defaultMockUserProfile);
     setConversations([]);
+    setRooms([]);
+    setCommunities([]);
+    setDiscoverRoomCategory(null);
+    setLiveActiveRoomsCount(0);
     setAuthSubView('auth');
     await logout();
   };
@@ -842,6 +854,8 @@ function AppContent() {
       <AuthScreen
         onExploreDemo={() => {
           setConversations(initialConversations);
+          setRooms(initialVoiceRooms);
+          setCommunities(initialCommunities);
           setDemoUserProfile(defaultMockUserProfile);
           setDemoMode(true);
         }}
@@ -902,7 +916,19 @@ function AppContent() {
   // 4. Authenticated & Onboarded (or Demo Preview): Main Protected Application
   const handleJoinVoiceRoomFromDiscover = (roomId: string) => {
     setSelectedVoiceRoomId(roomId);
-    setActiveTab('rooms');
+    handleTabChange('rooms');
+  };
+
+  const handleOpenRoomsFromDiscover = (categoryName?: string, roomId?: string) => {
+    if (categoryName) {
+      setDiscoverRoomCategory(categoryName);
+    } else {
+      setDiscoverRoomCategory(null);
+    }
+    if (roomId) {
+      setSelectedVoiceRoomId(roomId);
+    }
+    handleTabChange('rooms');
   };
 
   const isImmersiveMobile =
@@ -962,7 +988,7 @@ function AppContent() {
           unreadMessagesCount={totalUnreadCount}
           unreadNotificationsCount={notificationUiSummary.unseenCount}
           shouldShakeBell={notificationUiSummary.shouldShakeBell}
-          activeRoomsCount={rooms.length}
+          activeRoomsCount={liveActiveRoomsCount}
           todayLearningMinutes={sidebarLearningMetrics?.todayMinutes ?? 0}
           totalPracticeMinutes={sidebarLearningMetrics?.totalMinutes}
           learningStreakDays={sidebarLearningMetrics?.streakDays}
@@ -1010,10 +1036,14 @@ function AppContent() {
 
             <div className={activeTab === 'rooms' ? 'flex-1 flex h-full min-h-0 overflow-hidden' : 'hidden'}>
               <RoomsScreen
-                rooms={rooms}
+                rooms={demoMode ? rooms : []}
                 currentUser={effectiveCurrentUser}
                 selectedRoomId={selectedVoiceRoomId}
                 onClearSelectedRoom={() => setSelectedVoiceRoomId(null)}
+                initialCategoryFilter={discoverRoomCategory}
+                onClearCategoryFilter={() => setDiscoverRoomCategory(null)}
+                openCreateModalSignal={openCreateRoomSignal}
+                onActiveRoomsCountChange={setLiveActiveRoomsCount}
                 onCreateRoom={handleCreateRoom}
                 onStartChatWithUser={handleStartChatWithUser}
                 onActiveRoomChange={setIsInActiveVoiceRoom}
@@ -1023,11 +1053,14 @@ function AppContent() {
             {activeTab === 'discover' && (
               <DiscoverScreen
                 currentUser={effectiveCurrentUser}
-                users={initialDiscoverUsers}
-                communities={communities}
+                users={demoMode ? initialDiscoverUsers : []}
                 onStartChatWithUser={handleStartChatWithUser}
-                onToggleJoinCommunity={handleToggleJoinCommunity}
                 onJoinRoom={handleJoinVoiceRoomFromDiscover}
+                onBrowseRoomsByCategory={categoryName => handleOpenRoomsFromDiscover(categoryName)}
+                onCreateRoomFromDiscover={() => {
+                  setOpenCreateRoomSignal(prev => prev + 1);
+                  handleTabChange('rooms');
+                }}
               />
             )}
 

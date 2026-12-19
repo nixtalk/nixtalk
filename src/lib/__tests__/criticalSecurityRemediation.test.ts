@@ -5,9 +5,14 @@ import { createApp, isValidAttachmentSecret } from '../../../server';
 
 type DocMap = Map<string, Record<string, any>>;
 
+const DELETE_SENTINEL = Symbol('delete');
+
 function resolvePatchValue(existingVal: any, incomingVal: any): any {
   if (incomingVal && typeof incomingVal === 'object') {
     const ctorName = incomingVal.constructor?.name || '';
+    if (ctorName.includes('Delete')) {
+      return DELETE_SENTINEL;
+    }
     if (ctorName.includes('Increment') || 'operand' in incomingVal || '_operand' in incomingVal) {
       const delta = Number(incomingVal.operand ?? incomingVal._operand ?? 0);
       return (typeof existingVal === 'number' ? existingVal : 0) + delta;
@@ -22,7 +27,12 @@ function resolvePatchValue(existingVal: any, incomingVal: any): any {
 function applyMergeData(existing: Record<string, any> | undefined, incoming: Record<string, any>, merge = false) {
   const base: Record<string, any> = merge && existing ? { ...existing } : {};
   for (const [k, v] of Object.entries(incoming)) {
-    base[k] = resolvePatchValue(existing?.[k], v);
+    const resolved = resolvePatchValue(existing?.[k], v);
+    if (resolved === DELETE_SENTINEL) {
+      delete base[k];
+    } else {
+      base[k] = resolved;
+    }
   }
   return base;
 }
@@ -280,7 +290,10 @@ describe('Critical Security Remediation — Priorities 1, 3, and 4', () => {
     const claimJson: any = await claimRes.json();
     expect(claimJson.success).toBe(true);
     expect(claimJson.diamondsEarned).toBe(5);
-    expect(store.get('users/alice_uid')?.diamondsBalance).toBe(15);
+    expect(store.get('users/alice_uid/private/financial')?.diamondsBalance).toBe(15);
+    expect(store.get('users/alice_uid/private/financial')?.rewardDiamondsBalance).toBe(5);
+    expect(store.get('users/alice_uid/private/financial')?.legacyDiamondsBalance).toBe(10);
+    expect(store.get('users/alice_uid')?.diamondsBalance).toBeUndefined();
 
     // Verify transaction record written server-side
     const txDocs = Array.from(store.entries()).filter(([k]) => k.startsWith('users/alice_uid/transactions/'));
@@ -298,7 +311,7 @@ describe('Critical Security Remediation — Priorities 1, 3, and 4', () => {
       body: JSON.stringify({}),
     });
     expect(dupRes.status).toBe(409);
-    expect(store.get('users/alice_uid')?.diamondsBalance).toBe(15);
+    expect(store.get('users/alice_uid/private/financial')?.diamondsBalance).toBe(15);
   });
 
   test('4. Concurrent daily reward claims via Promise.all credit only once (+5 Diamonds)', async () => {
@@ -325,7 +338,8 @@ describe('Critical Security Remediation — Priorities 1, 3, and 4', () => {
     const statuses = responses.map(r => r.status);
     expect(statuses.filter(s => s === 200).length).toBe(1);
     expect(statuses.filter(s => s === 409).length).toBe(4);
-    expect(store.get('users/bob_uid')?.diamondsBalance).toBe(7); // 2 + 5
+    expect(store.get('users/bob_uid/private/financial')?.diamondsBalance).toBe(7); // 2 + 5
+    expect(store.get('users/bob_uid')?.diamondsBalance).toBeUndefined();
   });
 
   // ------------------------------------------------------------------
@@ -395,7 +409,8 @@ describe('Critical Security Remediation — Priorities 1, 3, and 4', () => {
     const validJson: any = await validRes.json();
     expect(validJson.success).toBe(true);
     expect(validJson.diamondsEarned).toBe(1);
-    expect(store.get('users/bob_uid')?.diamondsBalance).toBe(3); // 2 + 1
+    expect(store.get('users/bob_uid/private/financial')?.diamondsBalance).toBe(3); // 2 + 1
+    expect(store.get('users/bob_uid')?.diamondsBalance).toBeUndefined();
     expect(store.get('users/alice_uid')?.diamondsBalance).toBe(10); // follower not credited
 
     // Duplicate claim -> 409
@@ -408,7 +423,7 @@ describe('Critical Security Remediation — Priorities 1, 3, and 4', () => {
       body: JSON.stringify({ targetUserId: 'bob_uid' }),
     });
     expect(dupRes.status).toBe(409);
-    expect(store.get('users/bob_uid')?.diamondsBalance).toBe(3);
+    expect(store.get('users/bob_uid/private/financial')?.diamondsBalance).toBe(3);
   });
 
   test('6. Concurrent follower bonus requests via Promise.all produce only one +1 Diamond credit', async () => {
@@ -431,7 +446,8 @@ describe('Critical Security Remediation — Priorities 1, 3, and 4', () => {
     const statuses = responses.map(r => r.status);
     expect(statuses.filter(s => s === 200).length).toBe(1);
     expect(statuses.filter(s => s === 409).length).toBe(4);
-    expect(store.get('users/charlie_uid')?.diamondsBalance).toBe(1);
+    expect(store.get('users/charlie_uid/private/financial')?.diamondsBalance).toBe(1);
+    expect(store.get('users/charlie_uid')?.diamondsBalance).toBeUndefined();
   });
 
   test('7. Client rewardService.rewardFollowerBonus sends { targetUserId } matching server contract and surfaces non-409 failures', async () => {
@@ -463,7 +479,7 @@ describe('Critical Security Remediation — Priorities 1, 3, and 4', () => {
       const okResult = await rewardFollowerBonus('bob_uid');
       expect(okResult.success).toBe(true);
       expect(okResult.diamondsEarned).toBe(1);
-      expect(store.get('users/bob_uid')?.diamondsBalance).toBe(3);
+      expect(store.get('users/bob_uid/private/financial')?.diamondsBalance).toBe(3);
 
       // Verify request body contained targetUserId and NOT target-as-follower mismatch
       const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || '{}'));

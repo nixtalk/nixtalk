@@ -13,6 +13,7 @@ import {
   Radio,
   Users,
   Award,
+  Gift,
 } from 'lucide-react';
 import { collection, doc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { UserProfile } from '../../types';
@@ -29,6 +30,9 @@ import { subscribeFollowStatus, subscribeFollowerCounts } from '../../lib/follow
 import { filterProfileByFieldVisibility } from '../../lib/userService';
 import { formatActiveTime } from '../../lib/activeSessionService';
 import { ConversationInvitationComposer } from '../common/ConversationInvitationComposer';
+import { PrestigeBadges } from '../economy/PrestigeBadges';
+import { GiftPickerModal } from '../economy/GiftPickerModal';
+import { useAuth } from '../../context/AuthContext';
 
 interface StreamSummary {
   id: string;
@@ -65,6 +69,7 @@ export const UserProfileDetailsModal: React.FC<UserProfileDetailsModalProps> = (
   permissionStatus: externalPermissionStatus = null,
   onPermissionChanged,
 }) => {
+  const { refreshUserProfile } = useAuth();
   const targetUid = user?.uid || user?.id;
   const isMe = targetUid === currentUser.uid;
   const presence = useUserPresence(isMe ? undefined : targetUid);
@@ -78,13 +83,25 @@ export const UserProfileDetailsModal: React.FC<UserProfileDetailsModalProps> = (
   const [isFollowedByTarget, setIsFollowedByTarget] = React.useState(false);
   const [liveCounts, setLiveCounts] = React.useState({ followersCount: 0, followingCount: 0 });
   const [streams, setStreams] = React.useState<StreamSummary[]>([]);
+  const [isGiftModalOpen, setIsGiftModalOpen] = React.useState(false);
 
   React.useEffect(() => {
     setLiveUser(user);
   }, [user]);
 
   React.useEffect(() => {
-    if (!isOpen || !targetUid || targetUid === 'user_current') return;
+    if (
+      !isOpen ||
+      !targetUid ||
+      targetUid === 'user_current' ||
+      !currentUser?.uid ||
+      currentUser.uid === 'user_current'
+    ) {
+      setIsFollowingTarget(false);
+      setIsFollowedByTarget(false);
+      setLiveCounts({ followersCount: 0, followingCount: 0 });
+      return;
+    }
     const unsubUser = onSnapshot(
       doc(db, 'users', targetUid),
       snap => {
@@ -111,26 +128,46 @@ export const UserProfileDetailsModal: React.FC<UserProfileDetailsModalProps> = (
   }, [isOpen, targetUid, currentUser.uid, isMe]);
 
   React.useEffect(() => {
-    if (!isOpen || !targetUid || targetUid === 'user_current') {
+    if (
+      !isOpen ||
+      !targetUid ||
+      targetUid === 'user_current' ||
+      !currentUser?.uid ||
+      currentUser.uid === 'user_current'
+    ) {
       setStreams([]);
       return;
     }
     let active = true;
     getDocs(
-      query(collection(db, 'rooms'), where('hostUserId', '==', targetUid), limit(8))
+      query(
+        collection(db, 'rooms'),
+        where('hostUserId', '==', targetUid),
+        where('visibility', '==', 'public'),
+        limit(8)
+      )
     )
       .then(snap => {
         if (!active) return;
-        const list = snap.docs.map(d => {
-          const data = d.data() as any;
-          return {
-            id: d.id,
-            title: data.title || 'Voice Room',
-            language: data.language || 'Language',
-            status: data.status || 'ended',
-            participantsCount: data.participantsCount || 0,
-          };
-        });
+        const list = snap.docs
+          .filter(d => {
+            const data = d.data() as any;
+            return (
+              !d.id.startsWith('call_') &&
+              data.category !== 'Private' &&
+              data.purpose !== 'Private Call'
+            );
+          })
+          .map(d => {
+            const data = d.data() as any;
+            return {
+              id: d.id,
+              title: data.title || 'Voice Room',
+              language: data.language || 'Language',
+              status: data.status || 'ended',
+              participantsCount: data.participantsCount || 0,
+            };
+          });
         setStreams(list);
       })
       .catch(() => {
@@ -291,6 +328,18 @@ export const UserProfileDetailsModal: React.FC<UserProfileDetailsModalProps> = (
                 >
                   Video
                 </Button>
+                {!iBlockedPartner && !partnerBlockedMe && targetUid && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    leftIcon={<Gift className="w-3.5 h-3.5 text-amber-500" />}
+                    onClick={() => setIsGiftModalOpen(true)}
+                    className="text-xs min-h-[44px] sm:min-h-[36px] px-3.5"
+                    title="Send Virtual Gift"
+                  >
+                    Gift
+                  </Button>
+                )}
               </div>
             )}
           </div>
@@ -362,6 +411,7 @@ export const UserProfileDetailsModal: React.FC<UserProfileDetailsModalProps> = (
               {displayName}
             </h2>
             <p className="text-xs font-semibold text-slate-400 font-mono">{handle}</p>
+            <PrestigeBadges profile={filteredUser} compact className="pt-1" />
           </div>
 
           {!isMe && rawProfile.profileVisibility === 'private' ? (
@@ -585,6 +635,18 @@ export const UserProfileDetailsModal: React.FC<UserProfileDetailsModalProps> = (
           )}
         </div>
       </div>
+
+      {!isMe && targetUid && (
+        <GiftPickerModal
+          isOpen={isGiftModalOpen}
+          onClose={() => setIsGiftModalOpen(false)}
+          contextType={filteredUser.creatorStatus === 'approved' ? 'creator_profile' : 'user_profile'}
+          contextId={targetUid}
+          recipients={[{ uid: targetUid, name: displayName }]}
+          initialRecipientUid={targetUid}
+          onGiftSent={() => void refreshUserProfile()}
+        />
+      )}
     </Modal>
   );
 };

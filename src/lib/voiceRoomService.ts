@@ -11,6 +11,7 @@ import {
   where,
   orderBy,
   limit,
+  startAfter,
   onSnapshot,
   serverTimestamp,
   arrayUnion,
@@ -24,6 +25,8 @@ import {
 import { db, auth, handleFirestoreError, OperationType, safeFirestoreWrite } from './firebase';
 import { UserProfile, VoiceRoom, RoomParticipant } from '../types';
 import { getCountryFlag, normalizeCountryCode } from '../data/countries';
+import { isExcludedLegacyCategory } from '../data/categories';
+import { createAppNotification } from './notificationService';
 
 export interface RoomParticipantMeta {
   uid: string;
@@ -50,6 +53,7 @@ export interface FirestoreVoiceRoom {
   hostName: string;
   hostAvatar?: string;
   status: 'active' | 'scheduled' | 'empty_grace_period' | 'closing' | 'closed' | 'ended';
+  visibility?: 'public' | 'followers_only' | 'private';
   isScheduled?: boolean;
   scheduledStartTime?: string;
   scheduledTimeZone?: string;
@@ -100,6 +104,19 @@ export interface RoomMessageItem {
   senderAvatar?: string;
   content: string;
   timestamp: any;
+  messageType?: 'user' | 'system' | 'gift';
+  giftPayload?: {
+    giftId: string;
+    giftName: string;
+    giftIcon: string;
+    quantity: number;
+    totalDiamondCost: number;
+    recipientUid: string;
+    recipientName: string;
+    senderUid?: string;
+    senderName?: string;
+    giftTransactionId?: string;
+  };
   attachment?: {
     type: 'image' | 'video';
     url: string;
@@ -135,6 +152,7 @@ export async function createVoiceRoom(
     interestTags?: string[];
     level: VoiceRoom['level'];
     maxParticipants?: number;
+    visibility?: 'public' | 'followers_only' | 'private';
   },
   hostUser: UserProfile
 ): Promise<string> {
@@ -157,6 +175,7 @@ export async function createVoiceRoom(
 
   const categoryName = params.category || params.purpose || 'Language Practice';
   const interestTags = params.interestTags || [];
+  const visibility = params.visibility || 'public';
 
   const roomData = {
     id: roomId,
@@ -176,6 +195,7 @@ export async function createVoiceRoom(
     hostName: hostMeta.displayName,
     hostAvatar: hostMeta.photoURL,
     status: 'active',
+    visibility,
     maxParticipants: params.maxParticipants || 25,
     participantsCount: 1,
     speakerUids: [hostUser.uid],
@@ -200,64 +220,33 @@ export async function createVoiceRoom(
 }
 
 /**
- * Creates a specialized private voice room for a 1:1 call
+ * Checks whether a Firestore room document belongs in public Voice Room / Profile discovery
+ * (strictly excludes 1:1 call_* records, Private Call rooms, private visibility, and dating categories).
  */
-export async function createCallRoom(
+export function isRoomVisibleInPublicDiscovery(
   roomId: string,
-  hostUser: UserProfile,
-  participantName: string
-): Promise<void> {
-  const roomRef = doc(db, 'rooms', roomId);
-  const currentAuth = auth.currentUser;
-  const hostUid = currentAuth?.uid || hostUser.uid;
-  
-  const hostCountry = normalizeCountryCode(hostUser.countryCode);
-  const hostFlag = hostUser.countryFlag || getCountryFlag(hostCountry) || undefined;
-
-  const hostMeta: RoomParticipantMeta = {
-    uid: hostUid,
-    displayName: hostUser.displayName || hostUser.name || currentAuth?.displayName || 'User',
-    photoURL: hostUser.photoURL || hostUser.avatar || currentAuth?.photoURL || '',
-    role: 'host',
-    isMuted: false,
-    handRaised: false,
-    ...(hostCountry ? { countryCode: hostCountry } : {}),
-    ...(hostFlag ? { countryFlag: hostFlag } : {}),
-  };
-
-  const roomData = {
-    id: roomId,
-    title: `Call with ${participantName}`,
-    topic: '1:1 Private Voice Call',
-    language: hostUser.nativeLanguages?.[0] || 'English',
-    languageFlag: '📞',
-    purpose: 'Private Call',
-    category: 'Private',
-    level: 'All Levels' as any,
-    hostUserId: hostUid,
-    hostName: hostMeta.displayName,
-    hostAvatar: hostMeta.photoURL,
-    status: 'active',
-    maxParticipants: 2,
-    participantsCount: 1,
-    speakerUids: [hostUid],
-    listenerUids: [],
-    handRaisedUids: [],
-    mutedSpeakerUids: [],
-    participantsMeta: {
-      [hostUid]: hostMeta,
-    },
-    lifecycleVersion: 1,
-    lastActivityAt: serverTimestamp(),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  try {
-    await setDoc(roomRef, roomData);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `rooms/${roomId}`);
+  data: Partial<FirestoreVoiceRoom> | null | undefined,
+  viewerUid?: string | null
+): boolean {
+  if (!data || !roomId) return false;
+  if (roomId.startsWith('call_')) return false;
+  if (data.category === 'Private' || data.purpose === 'Private Call') return false;
+  if (isExcludedLegacyCategory(data.category) || isExcludedLegacyCategory(data.purpose)) {
+    return false;
   }
+  const vis = data.visibility || 'public';
+  if (vis === 'private') {
+    if (!viewerUid) return false;
+    return (
+      data.hostUserId === viewerUid ||
+      data.currentHostUid === viewerUid ||
+      Boolean(data.coHostUids?.includes(viewerUid)) ||
+      Boolean(data.moderatorUids?.includes(viewerUid)) ||
+      Boolean(data.speakerUids?.includes(viewerUid)) ||
+      Boolean(data.listenerUids?.includes(viewerUid))
+    );
+  }
+  return true;
 }
 
 /**
@@ -272,6 +261,7 @@ export async function createScheduledVoiceRoom(
     interestTags?: string[];
     level: VoiceRoom['level'];
     maxParticipants?: number;
+    visibility?: 'public' | 'followers_only' | 'private';
     scheduledStartTime: string; // ISO string
     scheduledTimeZone?: string;
   },
@@ -315,6 +305,7 @@ export async function createScheduledVoiceRoom(
     hostName: hostMeta.displayName,
     hostAvatar: hostMeta.photoURL,
     status: 'scheduled',
+    visibility: params.visibility || 'public',
     isScheduled: true,
     scheduledStartTime: params.scheduledStartTime,
     scheduledTimeZone: params.scheduledTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -377,15 +368,303 @@ export async function startScheduledRoom(roomId: string): Promise<void> {
   }
 }
 
+export interface FormattedScheduledTime {
+  localLabel: string;
+  hostLabel: string | null;
+  showHostZone: boolean;
+  hostTimeZone: string | null;
+  localTimeZone: string;
+}
+
+/**
+ * Formats a scheduled room start time in the viewer's local timezone and,
+ * when different, also displays the host's scheduled timezone.
+ */
+export function formatScheduledRoomTimes(
+  scheduledStartTime?: string | null,
+  scheduledTimeZone?: string | null,
+  viewerTimeZone?: string | null
+): FormattedScheduledTime {
+  const localTimeZone =
+    viewerTimeZone ||
+    (typeof Intl !== 'undefined'
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone
+      : 'UTC');
+  const hostTimeZone =
+    typeof scheduledTimeZone === 'string' && scheduledTimeZone.trim()
+      ? scheduledTimeZone.trim()
+      : null;
+
+  if (!scheduledStartTime) {
+    return {
+      localLabel: 'Scheduled',
+      hostLabel: null,
+      showHostZone: false,
+      hostTimeZone,
+      localTimeZone,
+    };
+  }
+
+  const parsed = new Date(scheduledStartTime);
+  if (Number.isNaN(parsed.getTime())) {
+    return {
+      localLabel: 'Scheduled',
+      hostLabel: null,
+      showHostZone: false,
+      hostTimeZone,
+      localTimeZone,
+    };
+  }
+
+  let localLabel = parsed.toLocaleString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  try {
+    localLabel = new Intl.DateTimeFormat(undefined, {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: localTimeZone,
+      timeZoneName: 'short',
+    }).format(parsed);
+  } catch {
+    // Fallback to browser locale formatting if invalid timezone identifier
+  }
+
+  const showHostZone = Boolean(
+    hostTimeZone && hostTimeZone.toLowerCase() !== localTimeZone.toLowerCase()
+  );
+
+  let hostLabel: string | null = null;
+  if (showHostZone && hostTimeZone) {
+    try {
+      hostLabel = new Intl.DateTimeFormat(undefined, {
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: hostTimeZone,
+        timeZoneName: 'short',
+      }).format(parsed);
+    } catch {
+      hostLabel = `Host TZ: ${hostTimeZone}`;
+    }
+  }
+
+  return {
+    localLabel,
+    hostLabel,
+    showHostZone,
+    hostTimeZone,
+    localTimeZone,
+  };
+}
+
+export function buildRoomRescheduleDedupeKey(
+  roomId: string,
+  newStartIso: string,
+  recipientUid: string
+): string {
+  const safeTime = newStartIso.replace(/[^a-zA-Z0-9]/g, '').slice(0, 20);
+  return `room_reschedule_${roomId}_${safeTime}_${recipientUid}`.slice(0, 120);
+}
+
+export function buildRoomCancelDedupeKey(
+  roomId: string,
+  recipientUid: string
+): string {
+  return `room_cancel_${roomId}_${recipientUid}`.slice(0, 120);
+}
+
+/**
+ * Host-only reschedule of an existing scheduled room (no duplicate room docs created).
+ * Notifies interested users with deterministic dedupe keys after the update succeeds.
+ *
+ * NOTE: Live Firestore requires `scheduledStartTime` and `scheduledTimeZone` to be present
+ * in the `rooms` Tier 1A host update allowlist in `firestore.rules`. If rules reject the
+ * update, this helper throws a clear error without fabricating success.
+ */
+export async function rescheduleScheduledRoom(
+  roomId: string,
+  hostUser: Pick<UserProfile, 'uid' | 'displayName' | 'name' | 'photoURL' | 'avatar'>,
+  params: {
+    newStartTimeIso: string;
+    timeZone?: string;
+    roomTitle?: string;
+    interestedUids?: string[];
+  }
+): Promise<{ notifiedCount: number }> {
+  if (!roomId || !hostUser?.uid) {
+    throw new Error('Room and host details are required.');
+  }
+  const parsed = new Date(params.newStartTimeIso);
+  if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() - 60_000) {
+    throw new Error('Please choose a valid future date and time.');
+  }
+
+  const normalizedIso = parsed.toISOString();
+  const nextTimeZone =
+    params.timeZone?.trim() ||
+    (typeof Intl !== 'undefined'
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone
+      : 'UTC');
+
+  const roomRef = doc(db, 'rooms', roomId);
+  const snap = await getDoc(roomRef);
+  if (!snap.exists()) {
+    throw new Error('Scheduled room no longer exists.');
+  }
+  const data = snap.data() as FirestoreVoiceRoom;
+  if (data.status !== 'scheduled') {
+    throw new Error('Only upcoming scheduled rooms can be rescheduled.');
+  }
+  if (data.hostUserId !== hostUser.uid && data.currentHostUid !== hostUser.uid) {
+    throw new Error('Only the room host can reschedule this session.');
+  }
+
+  try {
+    await updateDoc(roomRef, {
+      scheduledStartTime: normalizedIso,
+      scheduledTimeZone: nextTimeZone,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err: any) {
+    const code = String(err?.code || '').toLowerCase();
+    const msg = String(err?.message || '').toLowerCase();
+    if (code.includes('permission-denied') || msg.includes('permission')) {
+      throw new Error(
+        'Rescheduling requires adding scheduledStartTime and scheduledTimeZone to the host allowlist in firestore.rules (no rules were changed automatically).'
+      );
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `rooms/${roomId}`);
+    throw err;
+  }
+
+  const recipients = Array.from(
+    new Set([
+      ...(Array.isArray(data.interestedUids) ? data.interestedUids : []),
+      ...(Array.isArray(params.interestedUids) ? params.interestedUids : []),
+    ])
+  ).filter(uid => uid && uid !== hostUser.uid);
+
+  const formatted = formatScheduledRoomTimes(normalizedIso, nextTimeZone, nextTimeZone);
+  const title = (params.roomTitle || data.title || 'Scheduled Voice Room').slice(0, 80);
+  const senderName = hostUser.displayName || hostUser.name || 'Room Host';
+  const senderAvatar = hostUser.photoURL || hostUser.avatar || '';
+
+  const results = await Promise.allSettled(
+    recipients.map(recipientUid =>
+      createAppNotification({
+        recipientId: recipientUid,
+        senderId: hostUser.uid,
+        senderName,
+        senderAvatar,
+        type: 'room_rescheduled',
+        title: `Session rescheduled: ${title}`,
+        body: `New time: ${formatted.localLabel}`,
+        dedupeKey: buildRoomRescheduleDedupeKey(roomId, normalizedIso, recipientUid),
+      })
+    )
+  );
+
+  return {
+    notifiedCount: results.filter(r => r.status === 'fulfilled' && r.value !== null).length,
+  };
+}
+
+/**
+ * Host-only cancellation of an upcoming scheduled room.
+ * Updates only fields permitted by existing `firestore.rules` Tier 1A (`status`, `isScheduled`,
+ * `closedAt`, `updatedAt`) and notifies interested users with deterministic dedupe keys.
+ */
+export async function cancelScheduledRoom(
+  roomId: string,
+  hostUser: Pick<UserProfile, 'uid' | 'displayName' | 'name' | 'photoURL' | 'avatar'>,
+  params: {
+    roomTitle?: string;
+    interestedUids?: string[];
+  } = {}
+): Promise<{ notifiedCount: number }> {
+  if (!roomId || !hostUser?.uid) {
+    throw new Error('Room and host details are required.');
+  }
+
+  const roomRef = doc(db, 'rooms', roomId);
+  const snap = await getDoc(roomRef);
+  if (!snap.exists()) {
+    throw new Error('Scheduled room no longer exists.');
+  }
+  const data = snap.data() as FirestoreVoiceRoom;
+  if (data.status !== 'scheduled') {
+    throw new Error('Only upcoming scheduled rooms can be cancelled.');
+  }
+  if (data.hostUserId !== hostUser.uid && data.currentHostUid !== hostUser.uid) {
+    throw new Error('Only the room host can cancel this session.');
+  }
+
+  try {
+    await updateDoc(roomRef, {
+      status: 'ended',
+      isScheduled: false,
+      closedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `rooms/${roomId}`);
+    throw err;
+  }
+
+  const recipients = Array.from(
+    new Set([
+      ...(Array.isArray(data.interestedUids) ? data.interestedUids : []),
+      ...(Array.isArray(params.interestedUids) ? params.interestedUids : []),
+    ])
+  ).filter(uid => uid && uid !== hostUser.uid);
+
+  const title = (params.roomTitle || data.title || 'Scheduled Voice Room').slice(0, 80);
+  const senderName = hostUser.displayName || hostUser.name || 'Room Host';
+  const senderAvatar = hostUser.photoURL || hostUser.avatar || '';
+
+  const results = await Promise.allSettled(
+    recipients.map(recipientUid =>
+      createAppNotification({
+        recipientId: recipientUid,
+        senderId: hostUser.uid,
+        senderName,
+        senderAvatar,
+        type: 'room_cancelled',
+        title: `Session cancelled: ${title}`,
+        body: `${senderName} cancelled this upcoming voice room.`,
+        dedupeKey: buildRoomCancelDedupeKey(roomId, recipientUid),
+      })
+    )
+  );
+
+  return {
+    notifiedCount: results.filter(r => r.status === 'fulfilled' && r.value !== null).length,
+  };
+}
+
 /**
  * Subscribe to upcoming scheduled voice rooms
  */
 export function subscribeToScheduledVoiceRooms(
   onUpdate: (rooms: FirestoreVoiceRoom[]) => void
 ): Unsubscribe {
+  if (!auth?.currentUser) {
+    onUpdate([]);
+    return () => {};
+  }
+
   const q = query(
     collection(db, 'rooms'),
     where('status', '==', 'scheduled'),
+    where('visibility', '==', 'public'),
     limit(50)
   );
 
@@ -394,7 +673,10 @@ export function subscribeToScheduledVoiceRooms(
     snapshot => {
       const rooms: FirestoreVoiceRoom[] = [];
       snapshot.forEach(docSnap => {
-        rooms.push(docSnap.data() as FirestoreVoiceRoom);
+        const data = docSnap.data() as FirestoreVoiceRoom;
+        if (isRoomVisibleInPublicDiscovery(docSnap.id, data)) {
+          rooms.push({ ...data, id: docSnap.id });
+        }
       });
       rooms.sort((a, b) => {
         const timeA = new Date(a.scheduledStartTime || 0).getTime();
@@ -417,9 +699,15 @@ export function subscribeToActiveVoiceRooms(
   onUpdate: (rooms: FirestoreVoiceRoom[]) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
+  if (!auth?.currentUser) {
+    onUpdate([]);
+    return () => {};
+  }
+
   const q = query(
     collection(db, 'rooms'),
     where('status', '==', 'active'),
+    where('visibility', '==', 'public'),
     limit(50)
   );
 
@@ -432,6 +720,10 @@ export function subscribeToActiveVoiceRooms(
       snapshot.forEach(docSnap => {
         const data = docSnap.data() as FirestoreVoiceRoom;
         const roomId = docSnap.id;
+
+        if (!isRoomVisibleInPublicDiscovery(roomId, data)) {
+          return;
+        }
 
         // 1. Strictly exclude closed, ended, or transitioning rooms
         if (data.status === 'closed' || data.status === 'ended' || data.status === 'closing') {
@@ -507,6 +799,11 @@ export function subscribeToVoiceRoom(
   onUpdate: (room: FirestoreVoiceRoom | null) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
+  if (!roomId || !auth?.currentUser) {
+    onUpdate(null);
+    return () => {};
+  }
+
   const roomRef = doc(db, 'rooms', roomId);
 
   return onSnapshot(
@@ -536,67 +833,7 @@ export async function joinVoiceRoom(
   const roomRef = doc(db, 'rooms', roomId);
 
   try {
-    let snap = await getDoc(roomRef);
-    if (!snap.exists()) {
-      // Only seed default demo rooms if they don't exist yet
-      if (roomId === 'room_1' || roomId === 'room_2') {
-        const fallbackTitle =
-          roomId === 'room_1'
-            ? 'Spanish Coffee Hour & Casual Idioms'
-            : 'Japanese JLPT N3 & Anime Chat';
-        const fallbackLang = roomId === 'room_1' ? 'Spanish' : 'Japanese';
-        const fallbackTopic =
-          roomId === 'room_1'
-            ? 'Practicing daily conversation phrases, idioms, and travel Spanish.'
-            : 'Discussing daily life, anime vocabulary, and JLPT grammar points.';
-
-        const userCountry = normalizeCountryCode(user.countryCode);
-        const userFlag = user.countryFlag || getCountryFlag(userCountry) || undefined;
-
-        const hostMeta: RoomParticipantMeta = {
-          uid: user.uid,
-          displayName: user.displayName || user.name || 'Room Host',
-          photoURL: user.photoURL || user.avatar || '',
-          role: 'host',
-          isMuted: false,
-          handRaised: false,
-          ...(userCountry ? { countryCode: userCountry } : {}),
-          ...(userFlag ? { countryFlag: userFlag } : {}),
-        };
-
-        const roomData = {
-          id: roomId,
-          title: fallbackTitle,
-          topic: fallbackTopic,
-          language: fallbackLang,
-          languageFlag: flagMap[fallbackLang] || '🌐',
-          level: 'Intermediate' as const,
-          hostUserId: user.uid,
-          hostName: hostMeta.displayName,
-          hostAvatar: hostMeta.photoURL,
-          status: 'active',
-          maxParticipants: 25,
-          participantsCount: 1,
-          speakerUids: [user.uid],
-          listenerUids: [],
-          handRaisedUids: [],
-          mutedSpeakerUids: [],
-          participantsMeta: {
-            [user.uid]: hostMeta,
-          },
-          lifecycleVersion: 1,
-          lastActivityAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-
-        await setDoc(roomRef, roomData);
-        snap = await getDoc(roomRef);
-      } else {
-        throw new Error('This voice room does not exist, has expired, or was closed by the host.');
-      }
-    }
-
+    const snap = await getDoc(roomRef);
     if (!snap.exists()) {
       throw new Error('This voice room does not exist, has expired, or was closed by the host.');
     }
@@ -1395,10 +1632,18 @@ export async function sendRoomChatMessage(
  */
 export function subscribeToRoomChatMessages(
   roomId: string,
-  onUpdate: (messages: RoomMessageItem[]) => void
+  onUpdate: (messages: RoomMessageItem[]) => void,
+  limitCount: number = 100
 ): Unsubscribe {
+  if (!roomId || !auth?.currentUser) {
+    onUpdate([]);
+    return () => {};
+  }
+
+  const safeLimit = Math.max(10, Math.min(200, Math.floor(limitCount)));
   const messagesCol = collection(db, 'rooms', roomId, 'messages');
-  const q = query(messagesCol, orderBy('timestamp', 'asc'));
+  // Fetch the latest window in descending order (single-field auto-index), then reverse for chronological display
+  const q = query(messagesCol, orderBy('timestamp', 'desc'), limit(safeLimit));
 
   return onSnapshot(
     q,
@@ -1407,12 +1652,44 @@ export function subscribeToRoomChatMessages(
       snapshot.forEach(docSnap => {
         msgs.push({ id: docSnap.id, ...(docSnap.data() as any) });
       });
+      msgs.reverse();
       onUpdate(msgs);
     },
     err => {
       console.error(`Error subscribing to room messages (${roomId}):`, err);
     }
   );
+}
+
+/**
+ * Paginated loader for older voice room messages prior to the currently visible oldest message.
+ */
+export async function fetchOlderRoomChatMessages(
+  roomId: string,
+  beforeTimestamp: any,
+  limitCount: number = 50
+): Promise<{ messages: RoomMessageItem[]; hasMore: boolean }> {
+  if (!roomId || !auth?.currentUser || beforeTimestamp === undefined || beforeTimestamp === null) {
+    return { messages: [], hasMore: false };
+  }
+  const safeLimit = Math.max(10, Math.min(100, Math.floor(limitCount)));
+  const messagesCol = collection(db, 'rooms', roomId, 'messages');
+  const q = query(
+    messagesCol,
+    where('timestamp', '<', beforeTimestamp),
+    orderBy('timestamp', 'desc'),
+    limit(safeLimit)
+  );
+  const snapshot = await getDocs(q);
+  const older: RoomMessageItem[] = [];
+  snapshot.forEach(docSnap => {
+    older.push({ id: docSnap.id, ...(docSnap.data() as any) });
+  });
+  older.reverse();
+  return {
+    messages: older,
+    hasMore: snapshot.size >= safeLimit,
+  };
 }
 
 /**
@@ -1548,6 +1825,8 @@ export function convertFirestoreRoomToUIRoom(room: FirestoreVoiceRoom): VoiceRoo
     maxParticipants: room.maxParticipants || 25,
     speakersCount: speakers.length,
     tags: tagsList,
+    visibility: room.visibility || 'public',
+    isPrivate: room.visibility === 'private',
     speakers,
     listeners,
     messages: [],
@@ -2037,11 +2316,16 @@ export async function sendRoomInvitation(
 
 export function subscribeUserRoomInvitations(
   userId: string,
-  onUpdate: (invitations: RoomInvitation[]) => void
+  onUpdate: (invitations: RoomInvitation[]) => void,
+  limitCount: number = 30
 ): Unsubscribe {
-  if (!userId) return () => {};
+  if (!userId || userId === 'user_current' || !auth?.currentUser) {
+    onUpdate([]);
+    return () => {};
+  }
+  const safeLimit = Math.max(10, Math.min(100, Math.floor(limitCount)));
   const invitesCol = collection(db, 'users', userId, 'roomInvitations');
-  const q = query(invitesCol, where('status', '==', 'pending'));
+  const q = query(invitesCol, where('status', '==', 'pending'), limit(safeLimit));
 
   return onSnapshot(
     q,
@@ -2052,9 +2336,6 @@ export function subscribeUserRoomInvitations(
         const data = docSnap.data() as Omit<RoomInvitation, 'id'>;
         if (data.expiresAt > now) {
           invites.push({ id: docSnap.id, ...data });
-        } else {
-          // Mark expired in background
-          updateDoc(docSnap.ref, { status: 'expired' }).catch(() => {});
         }
       });
       onUpdate(invites);
@@ -2064,6 +2345,35 @@ export function subscribeUserRoomInvitations(
       onUpdate([]);
     }
   );
+}
+
+export async function fetchMorePendingRoomInvitations(
+  userId: string,
+  limitCount: number = 30,
+  startAfterDoc?: any
+): Promise<{ invitations: RoomInvitation[]; lastDoc: any; hasMore: boolean }> {
+  if (!userId || userId === 'user_current' || !auth?.currentUser) {
+    return { invitations: [], lastDoc: null, hasMore: false };
+  }
+  const safeLimit = Math.max(10, Math.min(100, Math.floor(limitCount)));
+  const invitesCol = collection(db, 'users', userId, 'roomInvitations');
+  const q = startAfterDoc
+    ? query(invitesCol, where('status', '==', 'pending'), startAfter(startAfterDoc), limit(safeLimit))
+    : query(invitesCol, where('status', '==', 'pending'), limit(safeLimit));
+  const snapshot = await getDocs(q);
+  const now = Date.now();
+  const invitations: RoomInvitation[] = [];
+  snapshot.forEach(docSnap => {
+    const data = docSnap.data() as Omit<RoomInvitation, 'id'>;
+    if (data.expiresAt > now) {
+      invitations.push({ id: docSnap.id, ...data });
+    }
+  });
+  return {
+    invitations,
+    lastDoc: snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null,
+    hasMore: snapshot.size >= safeLimit,
+  };
 }
 
 export async function respondToRoomInvitation(

@@ -31,6 +31,9 @@ import {
   Award,
   Loader2,
   Home,
+  Trophy,
+  Flame,
+  Clock,
 } from 'lucide-react';
 import { UserProfile } from '../../types';
 import { Button } from '../common/Button';
@@ -140,6 +143,9 @@ import {
 import { SentenceDrillCategory } from '../../lib/learnPracticeBank';
 import { getLocaleForLanguage } from '../../lib/pronunciationService';
 import { PronunciationButton } from '../common/PronunciationButton';
+import { sendActivityHeartbeat } from '../../lib/rewardService';
+import { fetchDiscoverLeaderboard, WeeklyLeaderboardItem } from '../../lib/discoverService';
+import { Avatar } from '../common/Avatar';
 
 const EnglishAcademyHub = React.lazy(() =>
   import('../learning/EnglishAcademyHub').then(m => ({ default: m.EnglishAcademyHub }))
@@ -164,7 +170,15 @@ interface LearnScreenProps {
   onMobileShellStateChange?: (state: MobileShellOverride | null) => void;
 }
 
-type LearnPrimaryTab = 'home' | 'academy' | 'exam_prep' | 'practice' | 'progress' | 'coach' | 'vocabulary';
+type LearnPrimaryTab =
+  | 'home'
+  | 'academy'
+  | 'exam_prep'
+  | 'practice'
+  | 'progress'
+  | 'leaderboard'
+  | 'coach'
+  | 'vocabulary';
 
 const LEARN_LEVEL_OPTIONS: Array<{ value: LearnLevelTier; label: string }> = [
   { value: 'Beginner (A1-A2)', label: 'Beginner (A1–A2)' },
@@ -501,6 +515,62 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     };
   }, []);
+
+  // Server-verified foreground learning session heartbeat (daily / weekly / monthly reward activity)
+  useEffect(() => {
+    if (!userId || userId === 'user_current') return;
+    let sessionId: string | null = null;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let cancelled = false;
+
+    const startForegroundSession = async () => {
+      if (cancelled || document.visibilityState !== 'visible' || sessionId) return;
+      const newId = `learn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      sessionId = newId;
+      await sendActivityHeartbeat('start', newId, 'learning').catch(() => {});
+      if (cancelled) return;
+      timer = setInterval(() => {
+        if (document.visibilityState === 'visible' && sessionId) {
+          void sendActivityHeartbeat('heartbeat', sessionId, 'learning');
+        }
+      }, 60_000);
+    };
+
+    const stopForegroundSession = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      if (sessionId) {
+        const sid = sessionId;
+        sessionId = null;
+        void sendActivityHeartbeat('stop', sid, 'learning');
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void startForegroundSession();
+      } else {
+        stopForegroundSession();
+      }
+    };
+
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      void startForegroundSession();
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
+    return () => {
+      cancelled = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+      stopForegroundSession();
+    };
+  }, [userId]);
 
   const triggerRobotEmotion = (state: RobotState, bubble: string | null = null, durationMs = 3500) => {
     if (emotionTimerRef.current) clearTimeout(emotionTimerRef.current);
@@ -2402,6 +2472,32 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
       ? ['JLPT N5', 'JLPT N4', 'JLPT N3', 'JLPT N2', 'JLPT N1'].map(l => ({ value: l, label: l }))
       : LEARN_LEVEL_OPTIONS;
 
+  const [leaderboardItems, setLeaderboardItems] = useState<WeeklyLeaderboardItem[]>([]);
+  const [loadingLeaderboard, setLoadingLeaderboard] = useState(false);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeTab !== 'leaderboard') return;
+    if (!userId || userId === 'user_current') {
+      setLeaderboardItems([]);
+      return;
+    }
+    const controller = new AbortController();
+    setLoadingLeaderboard(true);
+    setLeaderboardError(null);
+    fetchDiscoverLeaderboard(controller.signal)
+      .then(items => setLeaderboardItems(items))
+      .catch(err => {
+        if (err?.name !== 'AbortError') {
+          setLeaderboardError(err?.message || 'Unable to load practice standings right now.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingLeaderboard(false);
+      });
+    return () => controller.abort();
+  }, [activeTab, userId]);
+
   const primaryTabs: Array<{
     id: LearnPrimaryTab;
     label: string;
@@ -2412,6 +2508,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
     { id: 'exam_prep', label: 'Exam Prep', icon: Award, matches: ['exam_prep'] },
     { id: 'practice', label: 'Practice', icon: Layers, matches: ['practice'] },
     { id: 'progress', label: 'My Progress', icon: TrendingUp, matches: ['progress'] },
+    { id: 'leaderboard', label: 'Standings', icon: Trophy, matches: ['leaderboard'] },
   ];
 
   const effectiveExplanationLang = resolveEffectiveTranslationLanguage(
@@ -4217,6 +4314,136 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
               savedPlan={latestDailyPlan}
               onStartActivity={activity => handleNavigateCoachAction(activity)}
             />
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================== */}
+      {/* TAB 5: PRACTICE STANDINGS (REAL SERVER RANKING)      */}
+      {/* ==================================================== */}
+      {activeTab === 'leaderboard' && (
+        <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-3 sm:p-5 lg:p-8">
+          <div className="max-w-4xl mx-auto space-y-5">
+            <div className="rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-bold text-[#25213D] dark:text-white flex items-center gap-2">
+                  <Trophy className="w-5 h-5 text-amber-500" />
+                  <span>Weekly Practice Standings</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Ranked by verified study consistency, spoken practice hours, and active minutes
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  if (!userId || userId === 'user_current') return;
+                  setLoadingLeaderboard(true);
+                  fetchDiscoverLeaderboard()
+                    .then(items => setLeaderboardItems(items))
+                    .catch(err => setLeaderboardError(err?.message || 'Unable to refresh standings.'))
+                    .finally(() => setLoadingLeaderboard(false));
+                }}
+                className="min-h-[44px] sm:min-h-[36px] shrink-0"
+              >
+                Refresh
+              </Button>
+            </div>
+
+            {leaderboardError && (
+              <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-600 dark:text-rose-400">
+                {leaderboardError}
+              </div>
+            )}
+
+            {loadingLeaderboard && leaderboardItems.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-400">
+                Loading practice standings...
+              </div>
+            ) : leaderboardItems.length === 0 ? (
+              <div className="py-12 px-6 text-center rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] space-y-2">
+                <Trophy className="w-8 h-8 text-slate-400 mx-auto" />
+                <h3 className="text-sm font-bold text-[#25213D] dark:text-white">
+                  No verified activity standings yet
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                  Practice in voice rooms, speaking drills, or AI Teacher sessions to record verified study minutes.
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] divide-y divide-slate-100 dark:divide-[#2B2363] overflow-hidden">
+                {leaderboardItems.map(entry => {
+                  const isMe = entry.uid === userId;
+                  return (
+                    <div
+                      key={entry.uid}
+                      className={`p-4 flex items-center justify-between gap-3 ${
+                        isMe ? 'bg-[#7655F6]/5 dark:bg-[#7655F6]/15' : ''
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div
+                          className={`w-8 h-8 rounded-xl flex items-center justify-center text-xs font-bold tabular-nums shrink-0 ${
+                            entry.rank === 1
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                              : entry.rank === 2
+                              ? 'bg-slate-200 dark:bg-[#2B2363] text-slate-700 dark:text-slate-200'
+                              : entry.rank === 3
+                              ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400'
+                              : 'bg-slate-100 dark:bg-[#130F35] text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          #{entry.rank}
+                        </div>
+
+                        <Avatar
+                          src={entry.photoURL || ''}
+                          name={entry.displayName}
+                          size="sm"
+                        />
+
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-[#25213D] dark:text-white truncate">
+                            {entry.countryFlag ? `${entry.countryFlag} ` : ''}
+                            {entry.displayName}
+                            {isMe ? ' (You)' : ''}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2">
+                            <span className="inline-flex items-center gap-1">
+                              <Flame className="w-3 h-3 text-amber-500" />
+                              {entry.streakDays}d streak
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              {entry.activeMinutes}m active
+                            </span>
+                            {entry.hoursSpoken > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{entry.hoursSpoken}h spoken</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0 tabular-nums">
+                        <div className="text-sm font-bold text-[#7655F6] dark:text-[#A085FF]">
+                          {entry.score.toLocaleString()}
+                        </div>
+                        <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                          pts
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -215,49 +215,36 @@ export function subscribeTransactionHistory(
 }
 
 /**
- * Fetch Weekly Language Learning Competition Leaderboard
+ * Fetch Weekly Language Learning Competition Leaderboard from server-authoritative endpoint.
  */
 export async function fetchWeeklyCompetitionLeaderboard(
-  currentUserId?: string
+  _currentUserId?: string
 ): Promise<CompetitionLeaderboardItem[]> {
-  const usersRef = collection(db, 'users');
   try {
-    const snap = await getDocs(query(usersRef, limit(40)));
-    const items: CompetitionLeaderboardItem[] = [];
-
-    for (const userDoc of snap.docs) {
-      const data = userDoc.data();
-      const uid = userDoc.id;
-
-      const activeTimeMillis = data.totalActiveTimeMillis || 0;
-      const hoursSpoken = data.hoursSpoken || Math.round(activeTimeMillis / (1000 * 60 * 60));
-      const streakDays = typeof data.streakDays === 'number' ? data.streakDays : 0;
-
-      // Calculate score based on active practice, streak, and saved vocabulary
-      const score = Math.round(hoursSpoken * 25 + streakDays * 15 + (data.followersCount || 0) * 5);
-
-      items.push({
-        uid,
-        displayName: data.displayName || data.name || 'Language Practice Member',
-        photoURL: data.photoURL || data.avatar || '',
-        countryFlag: data.countryFlag || '🌐',
-        nativeLanguages: data.nativeLanguages || ['English'],
-        learningLanguages: data.learningLanguages || ['Spanish'],
-        score,
-        rank: 0,
-        weeklyVocabCount: Math.min(score, 45),
-        weeklyQuizScore: Math.min(100, Math.round(80 + (score % 20))),
-        weeklySpeakingMinutes: Math.round(activeTimeMillis / 60000),
-      });
-    }
-
-    // Sort by score desc
-    items.sort((a, b) => b.score - a.score);
-    items.forEach((item, index) => {
-      item.rank = index + 1;
+    const idToken = await auth.currentUser?.getIdToken();
+    if (!idToken) return [];
+    const res = await fetch('/api/discover/leaderboard', {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: 'application/json',
+      },
     });
-
-    return items;
+    if (!res.ok) return [];
+    const data = await res.json();
+    const items = Array.isArray(data?.items) ? data.items : [];
+    return items.map((item: any) => ({
+      uid: item.uid,
+      displayName: item.displayName || 'Language Learner',
+      photoURL: item.photoURL || '',
+      countryFlag: item.countryFlag || '🌐',
+      nativeLanguages: item.nativeLanguages || [],
+      learningLanguages: item.learningLanguages || [],
+      score: Number(item.score || 0),
+      rank: Number(item.rank || 0),
+      weeklyVocabCount: 0,
+      weeklyQuizScore: 0,
+      weeklySpeakingMinutes: Number(item.activeMinutes || 0),
+    }));
   } catch (err) {
     console.warn('Leaderboard fetch notice:', err);
     return [];

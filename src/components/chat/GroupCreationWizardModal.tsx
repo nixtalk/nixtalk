@@ -31,6 +31,7 @@ import {
   resolveLiveAvatarUrl,
   resolveLiveDisplayName,
 } from '../../hooks/useUserPresence';
+import { CANONICAL_CATEGORIES } from '../../data/categories';
 
 interface GroupCreationWizardModalProps {
   isOpen: boolean;
@@ -64,6 +65,7 @@ export const GroupCreationWizardModal: React.FC<GroupCreationWizardModalProps> =
   // Step 1: Details
   const [name, setName] = useState('');
   const [topic, setTopic] = useState('');
+  const [category, setCategory] = useState('Language Practice');
   const [targetLanguage, setTargetLanguage] = useState('Multi-Language');
   const [description, setDescription] = useState('');
   const [photoURL, setPhotoURL] = useState('');
@@ -92,6 +94,7 @@ export const GroupCreationWizardModal: React.FC<GroupCreationWizardModalProps> =
     setStep(1);
     setName('');
     setTopic('');
+    setCategory('Language Practice');
     setTargetLanguage('Multi-Language');
     setDescription('');
     setPhotoURL('');
@@ -199,6 +202,7 @@ export const GroupCreationWizardModal: React.FC<GroupCreationWizardModalProps> =
         },
         name: name.trim(),
         topic: topic.trim() || `${targetLanguage} Practice`,
+        category,
         description: description.trim(),
         targetLanguage,
         languageFlag: langObj?.flag || '🌐',
@@ -321,6 +325,24 @@ export const GroupCreationWizardModal: React.FC<GroupCreationWizardModalProps> =
                   className="w-full text-sm px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none focus:border-[#7958F5]"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Topic Category
+              </label>
+              <select
+                aria-label="Group topic category"
+                value={category}
+                onChange={e => setCategory(e.target.value)}
+                className="w-full text-sm px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none focus:border-[#7958F5]"
+              >
+                {CANONICAL_CATEGORIES.map(cat => (
+                  <option key={cat.id} value={cat.name}>
+                    {cat.emoji} {cat.name}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>

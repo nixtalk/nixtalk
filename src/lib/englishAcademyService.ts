@@ -268,6 +268,20 @@ export async function recordAcademyQuizAttempt(params: {
       topicTitle,
       logSessionOnComplete: false,
     }).catch(() => {});
+
+    if (score >= 70 && !lessonId.startsWith('drill_')) {
+      void import('./economyService')
+        .then(({ completeVerifiedLesson }) =>
+          completeVerifiedLesson({
+            courseId,
+            lessonId,
+            totalQuestions,
+            correctCount,
+            durationSeconds,
+          })
+        )
+        .catch(() => {});
+    }
   }
 
   return { score, bestScore, attemptsCount, status: nextStatus };

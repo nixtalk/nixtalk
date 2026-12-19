@@ -9,14 +9,29 @@ import {
   onSnapshot,
   collection,
   getDocs,
+  getCountFromServer,
   query,
   orderBy,
   limit,
   startAfter,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { UserProfile } from '../types';
+
+const followerCountRefreshListeners = new Map<string, Set<() => void>>();
+
+function notifyFollowerCountChanged(userId: string) {
+  const set = followerCountRefreshListeners.get(userId);
+  if (!set) return;
+  set.forEach(fn => {
+    try {
+      fn();
+    } catch {
+      // ignore individual listener errors
+    }
+  });
+}
 
 export async function followUser(
   currentUid: string,
@@ -70,18 +85,18 @@ export async function followUser(
     });
 
     await batch.commit();
+    notifyFollowerCountChanged(currentUid);
+    notifyFollowerCountChanged(targetUid);
 
-    // Only increment counts on a genuinely new follow
+    // Server-authoritative sync of followersCount and followingCount for both accounts
     if (!alreadyFollower) {
-      await updateDoc(targetProfileRef, {
-        followersCount: increment(1),
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
-
       await updateDoc(currentProfileRef, {
         followingCount: increment(1),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
+      void import('./economyService')
+        .then(({ syncFollowCounts }) => syncFollowCounts(targetUid))
+        .catch(() => {});
     }
 
     // Award safe follower diamond bonus
@@ -107,7 +122,6 @@ export async function unfollowUser(currentUid: string, targetUid: string): Promi
   const followerRef = doc(db, 'users', targetUid, 'followers', currentUid);
   const followingRef = doc(db, 'users', currentUid, 'following', targetUid);
 
-  const targetProfileRef = doc(db, 'users', targetUid);
   const currentProfileRef = doc(db, 'users', currentUid);
 
   try {
@@ -118,17 +132,17 @@ export async function unfollowUser(currentUid: string, targetUid: string): Promi
     batch.delete(followerRef);
     batch.delete(followingRef);
     await batch.commit();
+    notifyFollowerCountChanged(currentUid);
+    notifyFollowerCountChanged(targetUid);
 
     if (wasFollower) {
-      await updateDoc(targetProfileRef, {
-        followersCount: increment(-1),
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
-
       await updateDoc(currentProfileRef, {
         followingCount: increment(-1),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
+      void import('./economyService')
+        .then(({ syncFollowCounts }) => syncFollowCounts(targetUid))
+        .catch(() => {});
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `users/${targetUid}/followers/${currentUid}`);
@@ -158,46 +172,72 @@ export function subscribeFollowStatus(
   );
 }
 
+export async function fetchFollowerCountsAggregate(
+  userId: string
+): Promise<{ followersCount: number; followingCount: number }> {
+  if (!userId || userId === 'user_current' || !auth?.currentUser) {
+    return { followersCount: 0, followingCount: 0 };
+  }
+  try {
+    const [followersSnap, followingSnap] = await Promise.all([
+      getCountFromServer(collection(db, 'users', userId, 'followers')),
+      getCountFromServer(collection(db, 'users', userId, 'following')),
+    ]);
+    return {
+      followersCount: Number(followersSnap.data().count || 0),
+      followingCount: Number(followingSnap.data().count || 0),
+    };
+  } catch (err) {
+    console.warn('Aggregate count fallback notice:', err);
+    try {
+      const userSnap = await getDoc(doc(db, 'users', userId));
+      const d = userSnap.exists() ? userSnap.data() || {} : {};
+      return {
+        followersCount: typeof d.followersCount === 'number' ? d.followersCount : 0,
+        followingCount: typeof d.followingCount === 'number' ? d.followingCount : 0,
+      };
+    } catch {
+      return { followersCount: 0, followingCount: 0 };
+    }
+  }
+}
+
+/**
+ * Provides accurate follower/following counts using Firestore server-side aggregation
+ * (getCountFromServer) instead of downloading every follower/following document in real time.
+ */
 export function subscribeFollowerCounts(
   userId: string,
   callback: (counts: { followersCount: number; followingCount: number }) => void
 ): () => void {
-  if (!userId) {
+  if (!userId || userId === 'user_current' || !auth?.currentUser) {
     callback({ followersCount: 0, followingCount: 0 });
     return () => {};
   }
 
-  const followersCol = collection(db, 'users', userId, 'followers');
-  const followingCol = collection(db, 'users', userId, 'following');
+  let active = true;
+  const refresh = () => {
+    fetchFollowerCountsAggregate(userId).then(counts => {
+      if (active) callback(counts);
+    });
+  };
 
-  let followersCount = 0;
-  let followingCount = 0;
+  refresh();
 
-  const unsubFollowers = onSnapshot(
-    followersCol,
-    snap => {
-      followersCount = snap.size;
-      callback({ followersCount, followingCount });
-    },
-    err => {
-      console.warn('Followers count listener notice:', err);
-    }
-  );
-
-  const unsubFollowing = onSnapshot(
-    followingCol,
-    snap => {
-      followingCount = snap.size;
-      callback({ followersCount, followingCount });
-    },
-    err => {
-      console.warn('Following count listener notice:', err);
-    }
-  );
+  let set = followerCountRefreshListeners.get(userId);
+  if (!set) {
+    set = new Set();
+    followerCountRefreshListeners.set(userId, set);
+  }
+  set.add(refresh);
 
   return () => {
-    unsubFollowers();
-    unsubFollowing();
+    active = false;
+    const currentSet = followerCountRefreshListeners.get(userId);
+    if (currentSet) {
+      currentSet.delete(refresh);
+      if (currentSet.size === 0) followerCountRefreshListeners.delete(userId);
+    }
   };
 }
 
@@ -216,8 +256,11 @@ export async function blockUser(
       createdAt: serverTimestamp(),
     });
 
-    // Unfollow automatically if following
+    // Unfollow and detach reciprocal follower entry automatically
     await unfollowUser(currentUid, targetUid).catch(() => {});
+    await deleteDoc(doc(db, 'users', currentUid, 'followers', targetUid)).catch(() => {});
+    notifyFollowerCountChanged(currentUid);
+    notifyFollowerCountChanged(targetUid);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${currentUid}/blocks/${targetUid}`);
   }
@@ -232,18 +275,41 @@ export async function unblockUser(currentUid: string, targetUid: string): Promis
   }
 }
 
+export async function fetchBlockedUsersPage(
+  currentUid: string,
+  limitCount: number = 50,
+  startAfterDoc?: any
+): Promise<{ blockedUids: string[]; lastDoc: any; hasMore: boolean }> {
+  if (!currentUid || !auth?.currentUser) {
+    return { blockedUids: [], lastDoc: null, hasMore: false };
+  }
+  const safeLimit = Math.max(10, Math.min(200, Math.floor(limitCount)));
+  const blocksCol = collection(db, 'users', currentUid, 'blocks');
+  const q = startAfterDoc
+    ? query(blocksCol, startAfter(startAfterDoc), limit(safeLimit))
+    : query(blocksCol, limit(safeLimit));
+  const snap = await getDocs(q);
+  return {
+    blockedUids: snap.docs.map(d => d.id),
+    lastDoc: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+    hasMore: snap.size >= safeLimit,
+  };
+}
+
 export function subscribeBlockedUsers(
   currentUid: string,
-  callback: (blockedUids: string[]) => void
+  callback: (blockedUids: string[]) => void,
+  limitCount: number = 100
 ): () => void {
   if (!currentUid) {
     callback([]);
     return () => {};
   }
 
-  const blocksCol = collection(db, 'users', currentUid, 'blocks');
+  const safeLimit = Math.max(10, Math.min(250, Math.floor(limitCount)));
+  const blocksQuery = query(collection(db, 'users', currentUid, 'blocks'), limit(safeLimit));
   return onSnapshot(
-    blocksCol,
+    blocksQuery,
     snap => {
       const uids = snap.docs.map(d => d.id);
       callback(uids);
@@ -479,22 +545,24 @@ export async function fetchFollowersList(
 
 export function subscribeFollowingList(
   currentUid: string,
-  callback: (following: any[]) => void
+  callback: (following: any[]) => void,
+  limitCount: number = 50
 ): () => void {
-  if (!currentUid) {
+  if (!currentUid || currentUid === 'user_current' || !auth?.currentUser) {
     callback([]);
     return () => {};
   }
 
-  const followingCol = collection(db, 'users', currentUid, 'following');
+  const safeLimit = Math.max(10, Math.min(200, Math.floor(limitCount)));
+  const followingQuery = query(collection(db, 'users', currentUid, 'following'), limit(safeLimit));
   return onSnapshot(
-    followingCol,
+    followingQuery,
     async snap => {
       if (snap.empty) {
         callback([]);
         return;
       }
-      const { items } = await fetchFollowingList(currentUid);
+      const { items } = await fetchFollowingList(currentUid, safeLimit);
       callback(items);
     },
     err => {
@@ -506,22 +574,24 @@ export function subscribeFollowingList(
 
 export function subscribeFollowersList(
   currentUid: string,
-  callback: (followers: any[]) => void
+  callback: (followers: any[]) => void,
+  limitCount: number = 50
 ): () => void {
-  if (!currentUid) {
+  if (!currentUid || currentUid === 'user_current' || !auth?.currentUser) {
     callback([]);
     return () => {};
   }
 
-  const followersCol = collection(db, 'users', currentUid, 'followers');
+  const safeLimit = Math.max(10, Math.min(200, Math.floor(limitCount)));
+  const followersQuery = query(collection(db, 'users', currentUid, 'followers'), limit(safeLimit));
   return onSnapshot(
-    followersCol,
+    followersQuery,
     async snap => {
       if (snap.empty) {
         callback([]);
         return;
       }
-      const { items } = await fetchFollowersList(currentUid);
+      const { items } = await fetchFollowersList(currentUid, safeLimit);
       callback(items);
     },
     err => {

@@ -119,6 +119,30 @@ export const VoiceRoomChatMessageCard: React.FC<VoiceRoomChatMessageCardProps> =
       ).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : '';
 
+  if (msg.messageType === 'gift' && msg.giftPayload) {
+    return (
+      <div
+        data-room-message-id={msg.id}
+        className="p-2.5 rounded-2xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/30 text-xs flex items-center justify-between gap-2"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-lg leading-none shrink-0">{msg.giftPayload.giftIcon}</span>
+          <div className="min-w-0">
+            <div className="font-bold text-[#25213D] dark:text-white truncate">
+              {senderName} sent {msg.giftPayload.quantity}x {msg.giftPayload.giftName}
+            </div>
+            <div className="text-[11px] text-amber-700 dark:text-amber-300 truncate">
+              To {msg.giftPayload.recipientName} · {msg.giftPayload.totalDiamondCost.toLocaleString()} 💎
+            </div>
+          </div>
+        </div>
+        {formattedTime && (
+          <span className="text-[10px] text-slate-400 tabular-nums shrink-0">{formattedTime}</span>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       data-room-message-id={msg.id}

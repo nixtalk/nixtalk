@@ -52,6 +52,7 @@ import {
   CheckSquare,
   Plus,
   Compass,
+  Gift,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { VoiceMessage } from '../chat/VoiceMessage';
@@ -91,6 +92,7 @@ import {
   FirestoreMessage,
   MessagingPermissionDetails,
   subscribeToUserConversations,
+  fetchUserConversationsPage,
   subscribeToMessages,
   sendTextMessage,
   markConversationAsRead,
@@ -170,6 +172,13 @@ import {
   resolveLiveDisplayName,
 } from '../../hooks/useUserPresence';
 import { getMicrophoneStream, parseMediaError } from '../../lib/mediaDeviceService';
+import { GiftPickerModal } from '../economy/GiftPickerModal';
+import { EconomyHubModal } from '../economy/EconomyHubModal';
+import { ChatWallpaperLayer } from '../chat/ChatWallpaperLayer';
+import { ChatWallpaperPickerModal } from '../chat/ChatWallpaperPickerModal';
+import { resolveEffectiveChatWallpaper, clampWallpaperDim } from '../../data/chatWallpapers';
+import { useTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
 
 // Helper timestamp converter
 const getMillis = getTimestampMillis;
@@ -199,10 +208,18 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
   onTabChange,
   onMobileViewChange,
 }) => {
+  const { refreshUserProfile, updateProfileData } = useAuth();
+  const { theme } = useTheme();
+  const isDarkTheme = theme === 'dark';
   // Real-time Firestore state
   const [conversations, setConversations] = useState<FirestoreConversation[]>(
     () => externalConversations ?? []
   );
+  const [conversationLimit, setConversationLimit] = useState(60);
+  const [hasMoreConversations, setHasMoreConversations] = useState(false);
+  const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
+  const extraPagedConversationsRef = useRef<FirestoreConversation[]>([]);
+  const lastConvCursorRef = useRef<any>(null);
   const [loadingConversations, setLoadingConversations] = useState(
     () => (externalConversations !== undefined ? !externalConversationsLoaded : true)
   );
@@ -235,6 +252,8 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
   const [initialJoinCode, setInitialJoinCode] = useState('');
   const [showAttachmentModal, setShowAttachmentModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showGiftModal, setShowGiftModal] = useState(false);
+  const [showEconomyHubModal, setShowEconomyHubModal] = useState(false);
   const [translationsByMessageId, setTranslationsByMessageId] = useState<
     Record<string, MessageTranslationUiEntry>
   >({});
@@ -275,7 +294,6 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
   const [retentionError, setRetentionError] = useState<string | null>(null);
   const [isPinning, setIsPinning] = useState(false);
   const [isUpdatingWallpaper, setIsUpdatingWallpaper] = useState(false);
-  const [wallpaperInput, setWallpaperInput] = useState('');
 
   // Deep-link group invite code support (?joinGroup=CODE or #chats?joinGroup=CODE)
   useEffect(() => {
@@ -366,17 +384,34 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
     await handleSaveDisappearingSetting(minutes > 0, minutes > 0 ? minutes : null);
   };
 
-  const handleUpdateWallpaper = async (overrideValue?: string) => {
-    const val = (overrideValue ?? wallpaperInput).trim();
-    if (!activeConvId || !currentUser.uid || !val) return;
+  const handleUpdateWallpaper = async (overrideValue: string) => {
+    const val = (overrideValue ?? '').trim();
+    if (!activeConvId || !currentUser.uid) return;
     setIsUpdatingWallpaper(true);
     try {
-      await updateChatWallpaper(activeConvId, currentUser.uid, val);
+      if (currentUser.uid === 'user_current') {
+        setConversations(prev =>
+          prev.map(conv =>
+            conv.id === activeConvId
+              ? {
+                  ...conv,
+                  wallpaperBy: {
+                    ...(conv.wallpaperBy || {}),
+                    [currentUser.uid]: val,
+                  },
+                }
+              : conv
+          )
+        );
+      } else {
+        await updateChatWallpaper(activeConvId, currentUser.uid, val);
+      }
       setShowWallpaperModal(false);
       setShowChatMenu(false);
-      setWallpaperInput('');
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to update wallpaper:', err);
+      setMenuNotice(err?.message || 'Unable to update wallpaper.');
+      setTimeout(() => setMenuNotice(null), 4000);
     } finally {
       setIsUpdatingWallpaper(false);
     }
@@ -541,7 +576,7 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
   // Android / mobile hardware back navigation support (pushes one history state per open mobile chat)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const isMobile = window.innerWidth < 768;
+    const isMobile = window.innerWidth < 1024;
     if (mobileView === 'chat' && isMobile && !pushedChatHistoryRef.current) {
       try {
         window.history.pushState({ nixtalkMobileChat: true }, '', window.location.href);
@@ -975,7 +1010,7 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
         if (selectedConversationId && convs.some(c => c.id === selectedConversationId)) {
           return selectedConversationId;
         }
-        const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 768;
+        const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
         if (!isDesktop) return null;
         const visibleConvs = convs.filter(c => !isConversationDeletedForUser(c, currentUser.uid));
         return visibleConvs.length > 0 ? visibleConvs[0].id : (convs.length > 0 ? convs[0].id : null);
@@ -1009,6 +1044,7 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
         name: c.name,
         photoURL: c.avatar,
         topic: c.topic,
+        targetLanguage: c.targetLanguage,
         participantUids: ['user_current', 'user_other'],
         participants: {
           user_current: {
@@ -1032,32 +1068,84 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
       return;
     }
 
-    setLoadingConversations(true);
+    setLoadingConversations(prev => (conversations.length === 0 ? true : prev));
     setConvError(null);
 
     const unsubscribe = subscribeToUserConversations(
       currentUser.uid,
-      convs => {
-        setConversations(convs);
+      (convs, meta) => {
+        const mergedMap = new Map<string, FirestoreConversation>();
+        for (const c of extraPagedConversationsRef.current) mergedMap.set(c.id, c);
+        for (const c of convs) mergedMap.set(c.id, c);
+        const merged = Array.from(mergedMap.values()).sort((a, b) => {
+          const timeA = a.updatedAt?.toMillis ? a.updatedAt.toMillis() : a.updatedAt?.seconds ? a.updatedAt.seconds * 1000 : 0;
+          const timeB = b.updatedAt?.toMillis ? b.updatedAt.toMillis() : b.updatedAt?.seconds ? b.updatedAt.seconds * 1000 : 0;
+          return timeB - timeA;
+        });
+        setConversations(merged);
+        if (extraPagedConversationsRef.current.length === 0) {
+          lastConvCursorRef.current = meta?.lastDoc ?? null;
+          setHasMoreConversations((meta?.rawCount ?? convs.length) >= conversationLimit);
+        }
         setLoadingConversations(false);
         setActiveConvId(prev => {
-          if (prev && convs.some(c => c.id === prev)) return prev;
-          if (selectedConversationId && convs.some(c => c.id === selectedConversationId)) return selectedConversationId;
-          const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 768;
+          if (prev && merged.some(c => c.id === prev)) return prev;
+          if (selectedConversationId && merged.some(c => c.id === selectedConversationId)) return selectedConversationId;
+          const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
           if (!isDesktop) return null;
-          const visibleConvs = convs.filter(c => !isConversationDeletedForUser(c, currentUser.uid));
-          return visibleConvs.length > 0 ? visibleConvs[0].id : (convs.length > 0 ? convs[0].id : null);
+          const visibleConvs = merged.filter(c => !isConversationDeletedForUser(c, currentUser.uid));
+          return visibleConvs.length > 0 ? visibleConvs[0].id : (merged.length > 0 ? merged[0].id : null);
         });
       },
       err => {
         console.error('Failed to subscribe to conversations:', err);
         setConvError('Unable to load conversations.');
         setLoadingConversations(false);
-      }
+      },
+      conversationLimit
     );
 
     return () => unsubscribe();
-  }, [hasExternalConversations, currentUser.uid, initialConversations]);
+  }, [hasExternalConversations, currentUser.uid, initialConversations, conversationLimit]);
+
+  const handleLoadMoreConversations = async () => {
+    if (loadingMoreConversations || !currentUser?.uid) return;
+    if (conversationLimit < 500) {
+      setConversationLimit(prev => Math.min(500, prev + 60));
+      return;
+    }
+    if (!lastConvCursorRef.current) {
+      setHasMoreConversations(false);
+      return;
+    }
+    setLoadingMoreConversations(true);
+    try {
+      const page = await fetchUserConversationsPage(currentUser.uid, 60, lastConvCursorRef.current);
+      if (page.conversations.length > 0) {
+        const seen = new Set(extraPagedConversationsRef.current.map(c => c.id));
+        const fresh = page.conversations.filter(c => !seen.has(c.id));
+        extraPagedConversationsRef.current = [...extraPagedConversationsRef.current, ...fresh];
+        setConversations(prev => {
+          const map = new Map<string, FirestoreConversation>();
+          for (const c of prev) map.set(c.id, c);
+          for (const c of page.conversations) {
+            if (!map.has(c.id)) map.set(c.id, c);
+          }
+          return Array.from(map.values()).sort((a, b) => {
+            const timeA = a.updatedAt?.toMillis ? a.updatedAt.toMillis() : a.updatedAt?.seconds ? a.updatedAt.seconds * 1000 : 0;
+            const timeB = b.updatedAt?.toMillis ? b.updatedAt.toMillis() : b.updatedAt?.seconds ? b.updatedAt.seconds * 1000 : 0;
+            return timeB - timeA;
+          });
+        });
+      }
+      lastConvCursorRef.current = page.lastDoc;
+      setHasMoreConversations(page.hasMore);
+    } catch (err) {
+      console.error('Failed to load more conversations:', err);
+    } finally {
+      setLoadingMoreConversations(false);
+    }
+  };
 
   // Compute activeClearedAtMillis so message subscription only rebuilds when clearedAt changes, NOT on every conversation list update
   const activeConv = conversations.find(c => c.id === activeConvId);
@@ -1137,7 +1225,7 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
         // Acknowledge delivery for all incoming messages, and only mark seen when chat panel is visibly open
         if (currentUser.uid && currentUser.uid !== 'user_current') {
           acknowledgeMessagesDelivered(currentSubConvId, currentUser.uid, msgs);
-          const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 768;
+          const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
           const isChatPanelVisible = isDesktop || mobileViewRef.current === 'chat';
           if (isChatPanelVisible && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
             markMessagesAsRead(
@@ -1190,7 +1278,7 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
   // Mark messages read right when mobile user opens the chat panel or switches back to tab
   useEffect(() => {
     if (!activeConvId || !currentUser.uid || currentUser.uid === 'user_current') return;
-    const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 768;
+    const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
     const isChatPanelVisible = isDesktop || mobileView === 'chat';
     if (!isChatPanelVisible) return;
 
@@ -1234,6 +1322,9 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
   const [partnerBlockedMe, setPartnerBlockedMe] = useState(false);
 
   const trackedPresenceUids = useMemo(() => {
+    if (!currentUser.uid || currentUser.uid === 'user_current') {
+      return [];
+    }
     const uids = new Set<string>();
     conversations.forEach(c => {
       if (!c.isGroup) {
@@ -2557,11 +2648,11 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
     : null;
 
   return (
-    <div className="flex-1 flex flex-col md:flex-row h-full min-h-0 overflow-hidden bg-slate-50 dark:bg-[#100D2B]">
+    <div className="flex-1 flex flex-col lg:flex-row h-full min-h-0 overflow-hidden bg-slate-50 dark:bg-[#100D2B]">
       {/* Left Column: Conversation List */}
       <div
-        className={`w-full md:w-80 lg:w-96 flex flex-col bg-white dark:bg-[#18143F] border-r border-slate-200 dark:border-[#2B2363] shrink-0 h-full min-h-0 ${
-          mobileView === 'chat' ? 'hidden md:flex' : 'flex'
+        className={`w-full lg:w-80 xl:w-96 flex flex-col bg-white dark:bg-[#18143F] border-r border-slate-200 dark:border-[#2B2363] shrink-0 h-full min-h-0 ${
+          mobileView === 'chat' ? 'hidden lg:flex' : 'flex'
         }`}
       >
         {/* Top Header OR Contextual Multi-Select Action Bar */}
@@ -2646,7 +2737,7 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
           </div>
         ) : (
           <div className="p-3 sm:p-4 border-b border-slate-100 dark:border-[#2B2363]/80 space-y-2.5 shrink-0 relative" ref={newChatMenuRef}>
-            <div className="hidden md:flex items-center justify-between gap-2">
+            <div className="hidden lg:flex items-center justify-between gap-2">
               <h2 className="text-xl font-bold text-[#25213D] dark:text-white tracking-tight">
                 Chats
               </h2>
@@ -2679,7 +2770,7 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
                 onClick={() => setShowNewChatMenu(prev => !prev)}
                 aria-label="New chat or group"
                 aria-expanded={showNewChatMenu}
-                className="md:hidden min-w-[44px] min-h-[44px] rounded-xl bg-[#7655F6] hover:bg-[#6240E8] text-white flex items-center justify-center shadow-xs transition-colors cursor-pointer shrink-0"
+                className="lg:hidden min-w-[44px] min-h-[44px] rounded-xl bg-[#7655F6] hover:bg-[#6240E8] text-white flex items-center justify-center shadow-xs transition-colors cursor-pointer shrink-0"
               >
                 <Plus className="w-5 h-5" />
               </button>
@@ -2967,6 +3058,18 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
               );
             })
           )}
+          {!hasExternalConversations && hasMoreConversations && (
+            <div className="px-3 py-2 flex justify-center">
+              <button
+                type="button"
+                onClick={handleLoadMoreConversations}
+                disabled={loadingMoreConversations}
+                className="w-full py-2 rounded-xl text-xs font-medium text-[#7958F5] dark:text-[#A58DFB] bg-[#7958F5]/10 hover:bg-[#7958F5]/20 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {loadingMoreConversations ? 'Loading conversations...' : 'Load more conversations'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -3095,13 +3198,13 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
       {/* Right Column: Active Chat Panel */}
       <div
         className={`flex-1 flex flex-col h-full min-h-0 min-w-0 bg-white dark:bg-[#130F35] ${
-          mobileView === 'list' ? 'hidden md:flex' : 'flex'
+          mobileView === 'list' ? 'hidden lg:flex' : 'flex'
         }`}
       >
         {activeConversation ? (
           <>
             {/* Chat Top Header */}
-            <div className="px-2.5 sm:px-5 py-2 sm:py-3.5 pt-safe border-b border-slate-200 dark:border-[#2B2363] flex items-center justify-between gap-2 bg-white dark:bg-[#18143F] shrink-0">
+            <div className="px-2.5 sm:px-5 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] sm:pt-[calc(0.875rem+env(safe-area-inset-top,0px))] pb-2 sm:pb-3.5 border-b border-slate-200 dark:border-[#2B2363] flex items-center justify-between gap-2 bg-white dark:bg-[#18143F] shrink-0">
               <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                 <button
                   type="button"
@@ -3116,7 +3219,7 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
                       window.history.back();
                     }
                   }}
-                  className="md:hidden min-w-[44px] min-h-[44px] -ml-1 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                  className="lg:hidden min-w-[44px] min-h-[44px] -ml-1 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
                   aria-label="Back to conversations"
                 >
                   <ArrowLeft className="w-5 h-5" />
@@ -3164,11 +3267,14 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {activeConversation.isGroup
-                          ? activeConversation.topic || 'Group Chat'
-                          : partnerIsOnline
-                          ? 'Online · Tap for profile'
-                          : 'Offline · Tap for profile'}
+                        {activeConversation.isGroup ? (
+                          activeConversation.topic || 'Group Chat'
+                        ) : (
+                          <>
+                            <span>{partnerIsOnline ? 'Online' : 'Offline'}</span>
+                            <span className="hidden min-[400px]:inline"> · Tap for profile</span>
+                          </>
+                        )}
                       </p>
                       {(() => {
                         const dState = getConversationDisappearingState(activeConversation);
@@ -3763,95 +3869,106 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
               );
             })()}
 
-            {/* Messages Area */}
-            <div
-              className="flex-1 min-h-0 overflow-y-auto scroll-touch p-3 sm:p-4 space-y-3 sm:space-y-4"
-              style={(() => {
-                const wp = activeConversation?.wallpaperBy?.[currentUser.uid];
-                if (!wp) return undefined;
-                if (wp.startsWith('linear-gradient') || wp.startsWith('radial-gradient')) {
-                  return { backgroundImage: wp };
-                }
-                return {
-                  backgroundImage: `url(${wp})`,
-                  backgroundSize: 'cover',
-                  backgroundPosition: 'center',
-                };
-              })()}
-            >
-              {loadingMessages ? (
-                <div className="h-full flex items-center justify-center">
-                  <div className="w-8 h-8 border-4 border-[#7958F5] border-t-transparent rounded-full animate-spin" />
-                </div>
-              ) : messages.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center text-center p-8 space-y-3">
-                  <div className="p-4 rounded-3xl bg-[#7958F5]/10 text-[#7958F5]">
-                    <MessageSquare className="w-10 h-10" />
+            {/* Messages Area with Curated SVG/Gradient Wallpaper Engine */}
+            {(() => {
+              const effectiveWp = resolveEffectiveChatWallpaper({
+                conversationWallpaper: activeConversation?.wallpaperBy?.[currentUser.uid],
+                userDefaultWallpaper: currentUser.chatWallpaperDefault,
+                userWallpaperDim: currentUser.chatWallpaperDim,
+                conversationMeta: activeConversation
+                  ? {
+                      category: activeConversation.category,
+                      topic: activeConversation.topic,
+                      targetLanguage: activeConversation.targetLanguage,
+                      isGroup: activeConversation.isGroup,
+                    }
+                  : null,
+              });
+              return (
+                <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <ChatWallpaperLayer
+                    preset={effectiveWp.preset}
+                    dimPercent={effectiveWp.dimPercent}
+                    isDark={isDarkTheme}
+                    className="absolute inset-0"
+                  />
+                  <div className="relative z-10 flex-1 min-h-0 overflow-y-auto scroll-touch p-3 sm:p-4 space-y-3 sm:space-y-4">
+                    {loadingMessages ? (
+                      <div className="h-full flex items-center justify-center">
+                        <div className="w-8 h-8 border-4 border-[#7958F5] border-t-transparent rounded-full animate-spin" />
+                      </div>
+                    ) : messages.length === 0 ? (
+                      <div className="h-full flex flex-col items-center justify-center text-center p-8 space-y-3">
+                        <div className="p-4 rounded-3xl bg-[#7958F5]/10 text-[#7958F5]">
+                          <MessageSquare className="w-10 h-10" />
+                        </div>
+                        <h3 className="text-lg font-bold text-slate-900 dark:text-white">No messages yet</h3>
+                        <p className="text-sm text-slate-500 dark:text-slate-400 max-w-[240px]">
+                          Start the conversation by sending a friendly greeting or language note!
+                        </p>
+                      </div>
+                    ) : (
+                      messages
+                        .filter(m => {
+                          const isDeletedForMe = m.deletedFor?.includes(currentUser.uid);
+                          if (isDeletedForMe) return false;
+                          if (chatSearchQuery && !m.content?.toLowerCase().includes(chatSearchQuery.toLowerCase())) return false;
+                          return true;
+                        })
+                        .map((msg) => {
+                          const isMine = msg.senderId === currentUser.uid || (currentUser.uid === 'user_current' && msg.senderId === 'user_current');
+
+                          return (
+                            <MessageItem
+                              key={msg.id}
+                              msg={msg}
+                              isMine={isMine}
+                              currentUser={currentUser}
+                              activeConversation={activeConversation!}
+                              swipeMessageId={swipeMessageId}
+                              swipeOffset={swipeOffset}
+                              onSwipeStart={(id, x) => {
+                                setSwipeMessageId(id);
+                                (msg as any).startX = x;
+                              }}
+                              onSwipeMove={(diff) => setSwipeOffset(diff)}
+                              onSwipeEnd={(triggered) => {
+                                if (triggered) setReplyToMessage(msg);
+                                setSwipeMessageId(null);
+                                setSwipeOffset(0);
+                              }}
+                              onOpenMenu={(id) => setOpenMessageMenuId(id)}
+                              openMessageMenuId={openMessageMenuId}
+                              setReplyToMessage={setReplyToMessage}
+                              setLightboxUrl={setLightboxUrl}
+                              setConfirmModal={setConfirmModal}
+                              setMessages={setMessages}
+                              activeConvId={activeConvId}
+                              formatTimestamp={formatTimestamp}
+                              onRetryMessage={handleRetryMessage}
+                              onDismissFailedMessage={handleDismissFailedMessage}
+                              onExplainMessage={text => setFeedbackText(text)}
+                              onVideoFullscreen={att => setVideoFullscreenAttachment(att)}
+                              onDocumentPreview={att => setDocPreviewAttachment(att)}
+                              onCopyMessage={handleCopyMessage}
+                              onForwardMessage={m => setForwardTargetMessage(m)}
+                              onTogglePinMessage={handleTogglePinMessage}
+                              onToggleStarMessage={handleToggleStarMessage}
+                              onMessageInfo={m => setInfoTargetMessage(m)}
+                              isPinned={activeConversation?.pinnedMessage?.messageId === msg.id}
+                              translationEntry={translationsByMessageId[msg.id] || null}
+                              onTranslateMessage={handleTranslateMessage}
+                              onToggleTranslationVisibility={handleToggleTranslationVisibility}
+                              onDismissTranslationError={handleDismissTranslationError}
+                            />
+                          );
+                        })
+                    )}
+                    <div ref={messagesEndRef} />
                   </div>
-                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">No messages yet</h3>
-                  <p className="text-sm text-slate-500 dark:text-slate-400 max-w-[240px]">
-                    Start the conversation by sending a friendly greeting or language note!
-                  </p>
                 </div>
-              ) : (
-                messages
-                  .filter(m => {
-                    const isDeletedForMe = m.deletedFor?.includes(currentUser.uid);
-                    if (isDeletedForMe) return false;
-                    if (chatSearchQuery && !m.content?.toLowerCase().includes(chatSearchQuery.toLowerCase())) return false;
-                    return true;
-                  })
-                  .map((msg) => {
-                    const isMine = msg.senderId === currentUser.uid || (currentUser.uid === 'user_current' && msg.senderId === 'user_current');
-                    
-                    return (
-                      <MessageItem
-                        key={msg.id}
-                        msg={msg}
-                        isMine={isMine}
-                        currentUser={currentUser}
-                        activeConversation={activeConversation!}
-                        swipeMessageId={swipeMessageId}
-                        swipeOffset={swipeOffset}
-                        onSwipeStart={(id, x) => {
-                          setSwipeMessageId(id);
-                          (msg as any).startX = x;
-                        }}
-                        onSwipeMove={(diff) => setSwipeOffset(diff)}
-                        onSwipeEnd={(triggered) => {
-                          if (triggered) setReplyToMessage(msg);
-                          setSwipeMessageId(null);
-                          setSwipeOffset(0);
-                        }}
-                        onOpenMenu={(id) => setOpenMessageMenuId(id)}
-                        openMessageMenuId={openMessageMenuId}
-                        setReplyToMessage={setReplyToMessage}
-                        setLightboxUrl={setLightboxUrl}
-                        setConfirmModal={setConfirmModal}
-                        setMessages={setMessages}
-                        activeConvId={activeConvId}
-                        formatTimestamp={formatTimestamp}
-                        onRetryMessage={handleRetryMessage}
-                        onDismissFailedMessage={handleDismissFailedMessage}
-                        onExplainMessage={text => setFeedbackText(text)}
-                        onVideoFullscreen={att => setVideoFullscreenAttachment(att)}
-                        onDocumentPreview={att => setDocPreviewAttachment(att)}
-                        onCopyMessage={handleCopyMessage}
-                        onForwardMessage={m => setForwardTargetMessage(m)}
-                        onTogglePinMessage={handleTogglePinMessage}
-                        onToggleStarMessage={handleToggleStarMessage}
-                        onMessageInfo={m => setInfoTargetMessage(m)}
-                        isPinned={activeConversation?.pinnedMessage?.messageId === msg.id}
-                        translationEntry={translationsByMessageId[msg.id] || null}
-                        onTranslateMessage={handleTranslateMessage}
-                        onToggleTranslationVisibility={handleToggleTranslationVisibility}
-                        onDismissTranslationError={handleDismissTranslationError}
-                      />
-                    );
-                  })
-              )}
-              <div ref={messagesEndRef} />
-            </div>
+              );
+            })()}
 
             {/* Message Composer & Permission Guard */}
             {iBlockedPartner ? (
@@ -4006,7 +4123,7 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
               <form
                 onSubmit={handleSend}
                 onPaste={handlePaste}
-                className="p-2.5 sm:p-3.5 pb-safe border-t border-slate-200 dark:border-[#2B2363] bg-white dark:bg-[#18143F] flex flex-col gap-2 shrink-0"
+                className="px-2.5 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] sm:px-3.5 sm:pt-3.5 sm:pb-[calc(0.875rem+env(safe-area-inset-bottom,0px))] border-t border-slate-200 dark:border-[#2B2363] bg-white dark:bg-[#18143F] flex flex-col gap-2 shrink-0"
               >
                 {/* Hidden Multi-Select File Inputs (sr-only for reliable mobile Safari trigger) */}
                 <input
@@ -4209,7 +4326,7 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
                   );
                 })()}
 
-                <div className="flex items-center gap-1.5 sm:gap-2">
+                <div className="flex flex-wrap min-[420px]:flex-nowrap items-center gap-1.5 sm:gap-2">
                   <button
                     type="button"
                     onClick={() => setShowAttachmentModal(true)}
@@ -4232,25 +4349,41 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
                     <Mic className="w-5 h-5" />
                   </button>
 
-                  <input
-                    type="text"
-                    placeholder="Type a message..."
-                    value={inputText}
-                    onChange={e => setInputText(e.target.value)}
-                    disabled={isRecordingVoice}
-                    className="flex-1 min-w-0 min-h-[44px] py-2 px-3.5 text-sm rounded-xl bg-slate-100 dark:bg-[#130F35] border border-transparent focus:border-[#7958F5] dark:focus:border-[#7958F5] focus:outline-none text-slate-900 dark:text-white placeholder-slate-400"
-                  />
+                  {!activeConversation.isGroup && (
+                    <button
+                      type="button"
+                      onClick={() => setShowGiftModal(true)}
+                      disabled={isRecordingVoice}
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center text-amber-500 hover:text-amber-600 rounded-xl hover:bg-amber-500/10 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                      title="Send Virtual Gift"
+                      aria-label="Send Virtual Gift"
+                    >
+                      <Gift className="w-5 h-5" />
+                    </button>
+                  )}
 
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    disabled={(!inputText.trim() && !selectedFile) || isRecordingVoice}
-                    rightIcon={<Send className="w-4 h-4" />}
-                    className="min-h-[44px] px-3.5 shrink-0"
-                  >
-                    Send
-                  </Button>
+                  <div className="flex items-center gap-1.5 flex-1 w-full min-[420px]:w-auto min-[420px]:contents">
+                    <input
+                      type="text"
+                      placeholder="Type a message..."
+                      value={inputText}
+                      onChange={e => setInputText(e.target.value)}
+                      disabled={isRecordingVoice}
+                      className="flex-1 min-w-0 min-h-[44px] py-2 px-3 sm:px-3.5 text-sm rounded-xl bg-slate-100 dark:bg-[#130F35] border border-transparent focus:border-[#7958F5] dark:focus:border-[#7958F5] focus:outline-none text-slate-900 dark:text-white placeholder-slate-400"
+                    />
+
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="md"
+                      disabled={(!inputText.trim() && !selectedFile) || isRecordingVoice}
+                      rightIcon={<Send className="w-4 h-4" />}
+                      aria-label="Send message"
+                      className="min-w-[44px] min-h-[44px] px-2.5 sm:px-3.5 text-xs gap-0 sm:gap-1.5 shrink-0"
+                    >
+                      <span className="hidden sm:inline">Send</span>
+                    </Button>
+                  </div>
                 </div>
               </form>
             )}
@@ -4867,83 +5000,42 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
         })()}
       </Modal>
 
-      {/* Chat Wallpaper Modal */}
-      <Modal
+      {/* Curated Chat Wallpaper Picker Modal */}
+      <ChatWallpaperPickerModal
         isOpen={showWallpaperModal}
         onClose={() => setShowWallpaperModal(false)}
-        title="Chat Wallpaper"
-        description="Customize the background for this specific conversation."
-        maxWidth="sm"
-      >
-        <div className="space-y-4 py-2">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Wallpaper Image URL
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={wallpaperInput}
-                onChange={(e) => setWallpaperInput(e.target.value)}
-                placeholder="https://example.com/image.jpg"
-                className="flex-1 px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none focus:border-[#7958F5]"
-              />
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => handleUpdateWallpaper()}
-                isLoading={isUpdatingWallpaper}
-              >
-                Set
-              </Button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            {[
-              {
-                label: 'Aurora Violet',
-                gradient: 'linear-gradient(135deg, rgba(121, 88, 245, 0.22) 0%, rgba(56, 120, 246, 0.16) 100%)',
-              },
-              {
-                label: 'Midnight Indigo',
-                gradient: 'linear-gradient(135deg, rgba(15, 23, 42, 0.92) 0%, rgba(49, 46, 129, 0.85) 100%)',
-              },
-              {
-                label: 'Emerald Dusk',
-                gradient: 'linear-gradient(135deg, rgba(6, 95, 70, 0.28) 0%, rgba(30, 27, 75, 0.35) 100%)',
-              },
-            ].map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => handleUpdateWallpaper(preset.gradient)}
-                className="aspect-square rounded-xl overflow-hidden border-2 border-slate-200 dark:border-[#2B2363] hover:border-[#7958F5] transition-all cursor-pointer flex items-end p-2"
-                style={{ backgroundImage: preset.gradient }}
-                title={preset.label}
-              >
-                <span className="text-[10px] font-bold text-slate-800 dark:text-white drop-shadow">
-                  {preset.label}
-                </span>
-              </button>
-            ))}
-          </div>
-
-          {activeConversation?.wallpaperBy?.[currentUser.uid] && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="w-full border-rose-200 text-rose-500 hover:bg-rose-50"
-              onClick={async () => {
-                await updateChatWallpaper(activeConvId!, currentUser.uid, '');
-                setShowWallpaperModal(false);
-              }}
-            >
-              Remove Current Wallpaper
-            </Button>
-          )}
-        </div>
-      </Modal>
+        mode="conversation"
+        currentWallpaperValue={
+          activeConversation?.wallpaperBy?.[currentUser.uid] ||
+          currentUser.chatWallpaperDefault ||
+          'auto_context'
+        }
+        currentDimPercent={clampWallpaperDim(currentUser.chatWallpaperDim)}
+        conversationMeta={
+          activeConversation
+            ? {
+                category: activeConversation.category,
+                topic: activeConversation.topic,
+                targetLanguage: activeConversation.targetLanguage,
+                isGroup: activeConversation.isGroup,
+              }
+            : null
+        }
+        isSaving={isUpdatingWallpaper}
+        onSelectWallpaper={async presetId => {
+          await handleUpdateWallpaper(presetId);
+        }}
+        onUpdateDimPercent={
+          currentUser.uid !== 'user_current'
+            ? async dimPercent => {
+                await updateProfileData({ chatWallpaperDim: clampWallpaperDim(dimPercent) });
+              }
+            : undefined
+        }
+        onClearWallpaper={async () => {
+          await handleUpdateWallpaper('');
+        }}
+      />
 
       {/* Accessible NixTalk Confirmation Modal */}
       <Modal
@@ -5031,6 +5123,34 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
           onClose={() => setActiveCallSession(null)}
         />
       )}
+
+      {activeConversation && !activeConversation.isGroup && (
+        <GiftPickerModal
+          isOpen={showGiftModal}
+          onClose={() => setShowGiftModal(false)}
+          contextType="private_chat"
+          contextId={activeConvId || undefined}
+          recipients={[
+            {
+              uid: getDirectChatPartner(activeConversation).uid,
+              name:
+                partnerProfile?.displayName ||
+                getDirectChatPartner(activeConversation).displayName ||
+                'Partner',
+            },
+          ]}
+          initialRecipientUid={getDirectChatPartner(activeConversation).uid}
+          onGiftSent={() => void refreshUserProfile()}
+          onOpenWallet={() => setShowEconomyHubModal(true)}
+        />
+      )}
+
+      <EconomyHubModal
+        isOpen={showEconomyHubModal}
+        onClose={() => setShowEconomyHubModal(false)}
+        initialTab="packages"
+        onProfileRefreshRequested={() => void refreshUserProfile()}
+      />
     </div>
   );
 };

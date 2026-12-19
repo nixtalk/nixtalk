@@ -34,7 +34,8 @@ import { auth, db, googleProvider, handleFirestoreError, OperationType, safeFire
 import { UserProfile, ProficiencyLevel, GenderOption } from '../types';
 import { getCountryFlag, getCountryByCode } from '../data/countries';
 import { getLanguageCode, resolveSupportedLanguage } from '../lib/languageUtils';
-import { normalizeFieldVisibility } from '../lib/userService';
+import { normalizeFieldVisibility, syncOwnPublicProfile } from '../lib/userService';
+import { mergePublicAndPrivateFinancialData, PRIVATE_FINANCIAL_FIELDS } from '../lib/economyConfig';
 import { clearUserTranslationCache } from '../lib/translationService';
 import { realtimeWsClient } from '../lib/realtimeWsClient';
 import {
@@ -55,6 +56,7 @@ interface AuthContextType {
   error: string | null;
   clearError: () => void;
   retryProfileSync: () => Promise<void>;
+  refreshUserProfile: () => Promise<void>;
   registerWithEmail: (email: string, pass: string, displayName: string) => Promise<void>;
   checkEmailVerification: () => Promise<boolean>;
   verifyEmailActionCode: (oobCode: string) => Promise<{ verified: boolean; alreadySignedIn: boolean }>;
@@ -143,6 +145,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? data.avatar
         : firebaseUser.photoURL || '';
 
+    const purchasedDiamondsBalance =
+      typeof data.purchasedDiamondsBalance === 'number' ? data.purchasedDiamondsBalance : 0;
+    const rewardDiamondsBalance =
+      typeof data.rewardDiamondsBalance === 'number' ? data.rewardDiamondsBalance : 0;
+    const legacyDiamondsBalance =
+      typeof data.legacyDiamondsBalance === 'number' ? data.legacyDiamondsBalance : 0;
+    const computedSpendable =
+      typeof data.spendableDiamondBalance === 'number'
+        ? data.spendableDiamondBalance
+        : typeof data.diamondsBalance === 'number'
+        ? data.diamondsBalance
+        : purchasedDiamondsBalance + rewardDiamondsBalance + legacyDiamondsBalance;
+
     return {
       uid: firebaseUser.uid,
       id: firebaseUser.uid,
@@ -172,7 +187,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       totalActiveTimeMillis: typeof data.totalActiveTimeMillis === 'number' ? data.totalActiveTimeMillis : 0,
       followersCount: typeof data.followersCount === 'number' ? data.followersCount : 0,
       followingCount: typeof data.followingCount === 'number' ? data.followingCount : 0,
-      diamondsBalance: typeof data.diamondsBalance === 'number' ? data.diamondsBalance : 0,
+      diamondsBalance: computedSpendable,
+      purchasedDiamondsBalance,
+      rewardDiamondsBalance,
+      legacyDiamondsBalance,
+      spendableDiamondBalance: computedSpendable,
+      lifetimeEligibleSpent: typeof data.lifetimeEligibleSpent === 'number' ? data.lifetimeEligibleSpent : 0,
+      holderLevel: typeof data.holderLevel === 'number' ? data.holderLevel : 0,
+      holderLevelName: typeof data.holderLevelName === 'string' ? data.holderLevelName : undefined,
+      vipTier: typeof data.vipTier === 'string' ? (data.vipTier as any) : 'none',
+      vipTierName: typeof data.vipTierName === 'string' ? data.vipTierName : undefined,
+      creatorStatus: typeof data.creatorStatus === 'string' ? (data.creatorStatus as any) : 'none',
+      creatorVerified: data.creatorVerified === true,
+      prestigeSettings: data.prestigeSettings || undefined,
       socialLinks: data.socialLinks || undefined,
       onboardingCompleted: Boolean(data.onboardingCompleted),
       messagePrivacy: data.messagePrivacy || 'mutual_followers',
@@ -202,12 +229,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setProfileLoading(true);
     setProfileError(null);
     const userDocRef = doc(db, 'users', firebaseUser.uid);
+    const finDocRef = doc(db, 'users', firebaseUser.uid, 'private', 'financial');
     try {
       // Ensure fresh ID token claim (`email_verified: true`) before protected Firestore access
       await firebaseUser.getIdToken(false).catch(() => {});
-      const docSnap = await getDoc(userDocRef);
+      const [docSnap, finSnap] = await Promise.all([
+        getDoc(userDocRef),
+        getDoc(finDocRef).catch(() => null),
+      ]);
       if (docSnap.exists()) {
-        setUserProfile(buildUserProfile(firebaseUser, docSnap.data()));
+        const merged = mergePublicAndPrivateFinancialData(
+          docSnap.data(),
+          finSnap && finSnap.exists() ? finSnap.data() : null
+        );
+        const built = buildUserProfile(firebaseUser, merged);
+        setUserProfile(built);
+        void syncOwnPublicProfile(firebaseUser.uid, built);
       } else {
         const defaultCountry = getCountryByCode('PK');
         const initialProfileData = {
@@ -245,13 +282,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         try {
           await setDoc(userDocRef, initialProfileData);
-          setUserProfile({
+          const createdProfile: UserProfile = {
             ...initialProfileData,
             id: firebaseUser.uid,
             name: initialProfileData.displayName,
             avatar: initialProfileData.photoURL,
             status: 'online',
-          });
+          };
+          setUserProfile(createdProfile);
+          void syncOwnPublicProfile(firebaseUser.uid, createdProfile);
         } catch (writeErr: any) {
           setProfileError(writeErr?.message || 'Unable to initialize user profile.');
           handleFirestoreError(writeErr, OperationType.CREATE, `users/${firebaseUser.uid}`);
@@ -282,6 +321,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await syncUserProfile(current);
     }
   };
+
+  const refreshUserProfile = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current || !current.emailVerified) return;
+    await syncUserProfile(current);
+  }, [syncUserProfile]);
 
   // 1. Primary Firebase Auth state listener
   useEffect(() => {
@@ -317,6 +362,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let visibilityHandler: (() => void) | null = null;
     let unloadHandler: (() => void) | null = null;
     let unsubOwnProfile: (() => void) | null = null;
+    let unsubPrivateFin: (() => void) | null = null;
+    let latestPublicData: Record<string, any> | null = null;
+    let latestPrivateData: Record<string, any> | null = null;
     let activeVerifiedUid: string | null = null;
 
     const markUserPresence = (uid: string, online: boolean) => {
@@ -328,12 +376,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           lastActiveAt: firestoreTimestamp(),
         })
       ).catch(() => {});
+      if (
+        latestPublicData?.profileVisibility !== 'private' &&
+        latestPublicData?.accountDeleted !== true
+      ) {
+        void updateDoc(doc(db, 'publicProfiles', uid), {
+          isOnline: online,
+          lastActiveAt: firestoreTimestamp(),
+        }).catch(() => {});
+      }
     };
 
     const clearPresenceListeners = () => {
       if (unsubOwnProfile) {
         try { unsubOwnProfile(); } catch {}
         unsubOwnProfile = null;
+      }
+      if (unsubPrivateFin) {
+        try { unsubPrivateFin(); } catch {}
+        unsubPrivateFin = null;
       }
       if (heartbeatInterval) {
         clearInterval(heartbeatInterval);
@@ -369,19 +430,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (cancelled || auth.currentUser?.uid !== activeUser.uid) return;
 
       if (activeUser.uid !== 'user_current') {
+        const emitMergedProfile = () => {
+          if (!latestPublicData) return;
+          const merged = mergePublicAndPrivateFinancialData(latestPublicData, latestPrivateData);
+          const nextProfile = buildUserProfile(activeUser, merged);
+          setUserProfile(nextProfile);
+        };
+
         unsubOwnProfile = onSnapshot(
           doc(db, 'users', activeUser.uid),
           snap => {
             if (!snap.exists()) return;
-            const data = snap.data();
-            const nextProfile = buildUserProfile(activeUser, data);
-            setUserProfile(nextProfile);
-            if (auth.currentUser && typeof data.photoURL === 'string' && auth.currentUser.photoURL !== data.photoURL) {
-              updateProfile(auth.currentUser, { photoURL: data.photoURL }).catch(() => {});
+            latestPublicData = snap.data();
+            emitMergedProfile();
+            if (auth.currentUser && typeof latestPublicData.photoURL === 'string' && auth.currentUser.photoURL !== latestPublicData.photoURL) {
+              updateProfile(auth.currentUser, { photoURL: latestPublicData.photoURL }).catch(() => {});
             }
           },
           err => {
             console.warn('[AuthProfileSync]: Listener notice:', err);
+          }
+        );
+
+        unsubPrivateFin = onSnapshot(
+          doc(db, 'users', activeUser.uid, 'private', 'financial'),
+          snap => {
+            latestPrivateData = snap.exists() ? snap.data() : null;
+            emitMergedProfile();
+          },
+          err => {
+            console.warn('[AuthPrivateSync]: Listener notice:', err);
           }
         );
 
@@ -742,6 +820,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             isOnline: false,
             lastActiveAt: firestoreTimestamp(),
           });
+          if (
+            userProfile?.profileVisibility !== 'private' &&
+            (userProfile as any)?.accountDeleted !== true
+          ) {
+            await updateDoc(doc(db, 'publicProfiles', auth.currentUser.uid), {
+              isOnline: false,
+              lastActiveAt: firestoreTimestamp(),
+            }).catch(() => {});
+          }
         } catch {}
       }
       realtimeWsClient.disconnect();
@@ -778,6 +865,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     delete updatePayload.createdAt;
     delete updatePayload.diamondsBalance;
     delete updatePayload.role;
+    for (const privKey of PRIVATE_FINANCIAL_FIELDS) {
+      delete updatePayload[privKey];
+    }
 
     const hasPhotoChange = data.photoURL !== undefined || data.avatar !== undefined;
     const nextPhotoUrl = hasPhotoChange ? (data.photoURL ?? data.avatar ?? '') : undefined;
@@ -865,13 +955,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setUserProfile(prev => {
         if (!prev) return null;
-        return {
+        const nextProfile = {
           ...prev,
           ...data,
           name: data.displayName !== undefined ? data.displayName : prev.displayName,
           photoURL: hasPhotoChange ? nextPhotoUrl : prev.photoURL,
           avatar: hasPhotoChange ? nextPhotoUrl : prev.avatar,
         };
+        void syncOwnPublicProfile(user.uid, nextProfile);
+        return nextProfile;
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
@@ -925,12 +1017,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await updateDoc(userDocRef, payload);
       setUserProfile(prev => {
         if (!prev) return null;
-        return {
+        const nextProfile = {
           ...prev,
           ...payload,
           name: onboardingData.displayName,
           onboardingCompleted: true,
         };
+        void syncOwnPublicProfile(user.uid, nextProfile);
+        return nextProfile;
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
@@ -950,6 +1044,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error,
         clearError,
         retryProfileSync,
+        refreshUserProfile,
         registerWithEmail,
         checkEmailVerification,
         verifyEmailActionCode,

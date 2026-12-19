@@ -17,6 +17,7 @@ import { fetchFollowingList } from '../../lib/followService';
 import { sendTextMessage, getOrCreateDirectConversation } from '../../lib/messagingService';
 import { UserProfile } from '../../types';
 import { getAppBaseUrl, buildRoomShareUrl, isRestrictedPreviewUrl } from '../../lib/appConfig';
+import { recordVerifiedShare } from '../../lib/economyService';
 
 interface ShareRoomModalProps {
   isOpen: boolean;
@@ -105,6 +106,10 @@ export const ShareRoomModal: React.FC<ShareRoomModalProps> = ({
         );
         
         await sendTextMessage(convId, { uid: currentUser.uid, displayName: currentUser.displayName || 'Me' }, inviteText);
+        void recordVerifiedShare('person', targetUser.uid, {
+          conversationId: convId,
+          roomId: room.id,
+        }).catch(() => {});
       }
       onClose();
     } catch (err) {

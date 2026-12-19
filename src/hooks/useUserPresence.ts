@@ -1,63 +1,45 @@
 import { useState, useEffect, useMemo } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   doc,
   onSnapshot,
-  collection,
-  query,
-  where,
-  limit,
-  documentId,
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 
-export const PRESENCE_HEARTBEAT_MS = 25_000;
-export const PRESENCE_FRESHNESS_MS = 75_000;
+import {
+  PRESENCE_HEARTBEAT_MS,
+  PRESENCE_FRESHNESS_MS,
+  parsePresenceTimestampMs,
+  evaluateUserOnline,
+} from '../lib/presenceUtils';
 
-export function parsePresenceTimestampMs(lastActiveAt: any): number | null {
-  if (!lastActiveAt) return null;
-  if (typeof lastActiveAt === 'number' && !isNaN(lastActiveAt)) {
-    return lastActiveAt;
-  }
-  if (typeof lastActiveAt?.toMillis === 'function') {
-    return lastActiveAt.toMillis();
-  }
-  if (typeof lastActiveAt?.seconds === 'number') {
-    return lastActiveAt.seconds * 1000;
-  }
-  if (lastActiveAt instanceof Date) {
-    return lastActiveAt.getTime();
-  }
-  if (typeof lastActiveAt === 'string') {
-    const parsed = new Date(lastActiveAt).getTime();
-    return isNaN(parsed) ? null : parsed;
-  }
-  return null;
-}
-
-/**
- * Pure presence evaluator.
- * Requires explicit `isOnline === true`, `showOnlineStatus !== false`, AND a fresh heartbeat
- * timestamp within PRESENCE_FRESHNESS_MS (75s) so abrupt disconnects / closed tabs never leave
- * stale green dots on offline profiles.
- */
-export function evaluateUserOnline(
-  data: { isOnline?: boolean; showOnlineStatus?: boolean; lastActiveAt?: any } | null | undefined,
-  nowMs: number = Date.now()
-): boolean {
-  if (!data) return false;
-  if (data.showOnlineStatus === false) return false;
-  if (data.isOnline !== true) return false;
-
-  const lastActiveMs = parsePresenceTimestampMs(data.lastActiveAt);
-  if (!lastActiveMs) return false;
-
-  const age = nowMs - lastActiveMs;
-  // Tolerate slight client clock skew (-10s) up to PRESENCE_FRESHNESS_MS
-  return age < PRESENCE_FRESHNESS_MS && age > -60_000;
-}
+export {
+  PRESENCE_HEARTBEAT_MS,
+  PRESENCE_FRESHNESS_MS,
+  parsePresenceTimestampMs,
+  evaluateUserOnline,
+};
 
 export function useUserPresence(uid: string | undefined): { isOnline: boolean; lastActiveAt?: string } {
   const [presence, setPresence] = useState<{ isOnline: boolean; lastActiveAt?: string }>({ isOnline: false });
+  const [authUid, setAuthUid] = useState<string | null>(() => {
+    try {
+      return auth?.currentUser?.uid || null;
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (typeof onAuthStateChanged === 'function' && auth) {
+        return onAuthStateChanged(auth, u => {
+          setAuthUid(u?.uid || null);
+        });
+      }
+    } catch {}
+    return undefined;
+  }, []);
 
   useEffect(() => {
     if (!uid) {
@@ -67,6 +49,11 @@ export function useUserPresence(uid: string | undefined): { isOnline: boolean; l
 
     if (uid === 'user_current') {
       setPresence({ isOnline: true });
+      return;
+    }
+
+    if (!authUid) {
+      setPresence({ isOnline: false });
       return;
     }
 
@@ -112,7 +99,7 @@ export function useUserPresence(uid: string | undefined): { isOnline: boolean; l
       unsubFirestore();
       clearInterval(decayTimer);
     };
-  }, [uid]);
+  }, [uid, authUid]);
 
   return presence;
 }
@@ -195,10 +182,28 @@ export function useUsersLiveMap(rawUids: (string | undefined | null)[]): Record<
   }, [rawUids]);
 
   const [profilesMap, setProfilesMap] = useState<Record<string, UserLiveProfile>>({});
+  const [authUid, setAuthUid] = useState<string | null>(() => {
+    try {
+      return auth?.currentUser?.uid || null;
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (typeof onAuthStateChanged === 'function' && auth) {
+        return onAuthStateChanged(auth, u => {
+          setAuthUid(u?.uid || null);
+        });
+      }
+    } catch {}
+    return undefined;
+  }, []);
 
   useEffect(() => {
     const uids = normalizedKey ? normalizedKey.split(',') : [];
-    if (uids.length === 0) {
+    if (uids.length === 0 || !authUid) {
       setProfilesMap({});
       return;
     }
@@ -236,23 +241,23 @@ export function useUsersLiveMap(rawUids: (string | undefined | null)[]): Record<
       });
     };
 
-    const chunks: string[][] = [];
-    for (let i = 0; i < uids.length; i += 30) {
-      chunks.push(uids.slice(i, i + 30));
-    }
-
-    const unsubs = chunks.map(chunk => {
-      const q = query(collection(db, 'users'), where(documentId(), 'in', chunk), limit(30));
+    // Subscribe to individual user documents (`allow get`) up to 50 visible UIDs
+    // so `/users` collection `list` queries remain restricted on Firestore Security Rules.
+    const watchedUids = uids.slice(0, 50);
+    const unsubs = watchedUids.map(uid => {
+      const userRef = doc(db, 'users', uid);
       return onSnapshot(
-        q,
+        userRef,
         (snapshot) => {
-          snapshot.docs.forEach(d => {
-            rawRecords[d.id] = d.data();
-          });
+          if (snapshot.exists()) {
+            rawRecords[uid] = snapshot.data();
+          } else {
+            delete rawRecords[uid];
+          }
           recomputeAll();
         },
         (err) => {
-          console.warn('[LiveUsersBatch]: Snapshot notice:', err);
+          console.warn(`[LiveUser:${uid}]: Snapshot notice:`, err);
         }
       );
     });
@@ -265,7 +270,7 @@ export function useUsersLiveMap(rawUids: (string | undefined | null)[]): Record<
       });
       clearInterval(decayTimer);
     };
-  }, [normalizedKey]);
+  }, [normalizedKey, authUid]);
 
   return profilesMap;
 }

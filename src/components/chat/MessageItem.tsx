@@ -2,6 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import {
+  getOptimizedCloudinaryUrl,
+  getOptimizedCloudinaryVideoPoster,
+} from '../../lib/cloudinaryUrl';
+import {
   MoreVertical,
   CornerUpLeft,
   Sparkles,
@@ -208,9 +212,10 @@ const MessageAttachmentRenderer: React.FC<MessageAttachmentRendererProps> = ({
             )}
             <img
               key={imgRetryKey}
-              src={attachment.url}
+              src={getOptimizedCloudinaryUrl(attachment.url, 'chat_image')}
               alt={attachment.name || 'Image attachment'}
               loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onLoad={() => setImgState('loaded')}
               onError={() => setImgState('error')}
@@ -309,7 +314,8 @@ const MessageAttachmentRenderer: React.FC<MessageAttachmentRendererProps> = ({
             <video
               key={videoRetryKey}
               ref={videoRef}
-              src={attachment.url}
+              src={getOptimizedCloudinaryUrl(attachment.url, 'video_stream')}
+              poster={getOptimizedCloudinaryVideoPoster(attachment.url)}
               controls={videoStarted}
               playsInline
               preload="metadata"
@@ -662,6 +668,31 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(({
           </div>
           {msg.timestamp && (
             <div className="text-[10px] opacity-65 mt-0.5 tabular-nums">{formatTimestamp(msg.timestamp)}</div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (msg.messageType === 'gift' && msg.giftPayload) {
+    return (
+      <div
+        ref={itemRef}
+        className="flex justify-center px-3 my-2"
+        data-testid="gift-message-item"
+      >
+        <div className="max-w-[90%] sm:max-w-[75%] rounded-2xl px-4 py-2.5 bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/30 text-center space-y-0.5">
+          <div className="flex items-center justify-center gap-2 text-xs font-bold text-[#25213D] dark:text-white">
+            <span className="text-lg leading-none">{msg.giftPayload.giftIcon}</span>
+            <span>
+              {msg.senderName || 'Member'} sent {msg.giftPayload.quantity}x {msg.giftPayload.giftName}
+            </span>
+          </div>
+          <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+            To {msg.giftPayload.recipientName} · {msg.giftPayload.totalDiamondCost.toLocaleString()} 💎
+          </div>
+          {msg.timestamp && (
+            <div className="text-[10px] text-slate-400 tabular-nums">{formatTimestamp(msg.timestamp)}</div>
           )}
         </div>
       </div>
@@ -1042,7 +1073,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(({
 
         {/* Call History Card */}
         {msg.callInfo && (
-          <div className="flex items-center gap-3 py-1 pr-2 min-w-[200px] mb-1">
+          <div className="flex items-center gap-3 py-1 pr-2 min-w-[180px] sm:min-w-[200px] mb-1">
             <div className={`p-2.5 rounded-xl ${
               msg.callInfo.status === 'missed' || msg.callInfo.status === 'declined'
                 ? 'bg-rose-500/20 text-rose-400'

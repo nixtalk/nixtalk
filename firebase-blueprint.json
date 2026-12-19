@@ -181,6 +181,15 @@
           "type": "boolean",
           "description": "Whether incoming chat and voice room messages are automatically translated into the user's preferred translation language."
         },
+        "chatWallpaperDefault": {
+          "type": "string",
+          "description": "Curated built-in chat wallpaper preset identifier used as the user's account default.",
+          "maxLength": 160
+        },
+        "chatWallpaperDim": {
+          "type": "number",
+          "description": "Backdrop dim intensity percentage (0 to 40) applied over curated chat wallpapers."
+        },
         "socialLinks": {
           "type": "object",
           "description": "User social profiles (e.g. YouTube, Instagram, TikTok).",
@@ -299,6 +308,10 @@
           "type": "string",
           "description": "Group conversation topic."
         },
+        "category": {
+          "type": "string",
+          "description": "Canonical group space category metadata for context-aware appearance."
+        },
         "description": {
           "type": "string",
           "description": "Group purpose or description."
@@ -386,6 +399,10 @@
         "activeInviteCode": {
           "type": "string",
           "description": "Active shareable group invite code if enabled."
+        },
+        "wallpaperBy": {
+          "type": "object",
+          "description": "Per-participant map of UID to curated built-in chat wallpaper token."
         },
         "createdAt": {
           "type": "string",
@@ -510,6 +527,10 @@
         "hostName": { "type": "string" },
         "hostAvatar": { "type": "string" },
         "status": { "type": "string" },
+        "visibility": {
+          "type": "string",
+          "description": "Room discovery visibility (public, followers_only, or private)."
+        },
         "isScheduled": { "type": "boolean" },
         "scheduledStartTime": { "type": "string" },
         "scheduledTimeZone": { "type": "string" },
@@ -1228,12 +1249,243 @@
         "timestamp": { "type": "string" }
       },
       "required": ["id", "userId", "amount", "type", "timestamp"]
+    },
+    "PurchasedDiamondLedgerEntry": {
+      "title": "PurchasedDiamondLedgerEntry",
+      "description": "Immutable purchased Diamond ledger entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "kind": { "type": "string" },
+        "amount": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "orderId": { "type": "string" },
+        "giftTransactionId": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "uid", "kind", "amount", "balanceAfter"]
+    },
+    "RewardDiamondLedgerEntry": {
+      "title": "RewardDiamondLedgerEntry",
+      "description": "Immutable reward Diamond ledger entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "kind": { "type": "string" },
+        "amount": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "claimId": { "type": "string" },
+        "campaignId": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "uid", "kind", "amount", "balanceAfter"]
+    },
+    "CreatorEarningLedgerEntry": {
+      "title": "CreatorEarningLedgerEntry",
+      "description": "Cash-denominated creator revenue share ledger entry from Purchased Diamond gifts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "creatorUid": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "giftTransactionId": { "type": "string" },
+        "purchasedDiamondsUsed": { "type": "number" },
+        "creatorShareCents": { "type": "number" },
+        "platformShareCents": { "type": "number" },
+        "status": { "type": "string" },
+        "configVersion": { "type": "number" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "creatorUid", "giftTransactionId", "creatorShareCents", "status"]
+    },
+    "EconomyConfig": {
+      "title": "EconomyConfig",
+      "description": "Versioned server-authoritative NixTalk Diamond Economy configuration.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "number" },
+        "updatedAt": { "type": "string" },
+        "updatedByUid": { "type": "string" }
+      },
+      "required": ["version", "updatedAt", "updatedByUid"]
+    },
+    "DiamondOrder": {
+      "title": "DiamondOrder",
+      "description": "Diamond package checkout order and payment callback state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "packageId": { "type": "string" },
+        "diamonds": { "type": "number" },
+        "provider": { "type": "string" },
+        "currency": { "type": "string" },
+        "amountCents": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "uid", "packageId", "diamonds", "status"]
+    },
+    "GiftTransaction": {
+      "title": "GiftTransaction",
+      "description": "Atomic virtual gift transaction across chat, voice rooms, or profiles.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "giftId": { "type": "string" },
+        "totalDiamondCost": { "type": "number" },
+        "purchasedDiamondsUsed": { "type": "number" },
+        "rewardDiamondsUsed": { "type": "number" },
+        "creatorEarningsCents": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "senderUid", "recipientUid", "giftId", "totalDiamondCost"]
+    },
+    "CreatorApplication": {
+      "title": "CreatorApplication",
+      "description": "Creator monetization onboarding and verification status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "status": { "type": "string" },
+        "identityVerificationStatus": { "type": "string" }
+      },
+      "required": ["uid", "status"]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "Creator cash-denominated withdrawal request with reserved balance lifecycle.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "creatorUid": { "type": "string" },
+        "currency": { "type": "string" },
+        "amountUsdCents": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "creatorUid", "amountUsdCents", "status"]
+    },
+    "PrivateFinancialState": {
+      "title": "PrivateFinancialState",
+      "description": "Owner-read-only, server-written private Diamond ledger balances, lot tracking, and Creator Earnings state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "purchasedDiamondsBalance": { "type": "number" },
+        "rewardDiamondsBalance": { "type": "number" },
+        "legacyDiamondsBalance": { "type": "number" },
+        "spendableDiamondBalance": { "type": "number" },
+        "lifetimeEligibleSpent": { "type": "number" },
+        "creatorAvailableEarningsCents": { "type": "number" },
+        "creatorPendingEarningsCents": { "type": "number" },
+        "creatorRecoveryDebtCents": { "type": "number" },
+        "refundDebtDiamonds": { "type": "number" },
+        "accountStanding": { "type": "string" }
+      },
+      "required": ["uid"]
+    },
+    "VerifiedLesson": {
+      "title": "VerifiedLesson",
+      "description": "Server-verified English Academy or Exam Prep lesson completion record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "courseId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "score": { "type": "number" },
+        "verifiedAtMs": { "type": "number" }
+      },
+      "required": ["id", "userId", "courseId", "lessonId", "score"]
+    },
+    "PayoutSecret": {
+      "title": "PayoutSecret",
+      "description": "Server-only AES-256-GCM encrypted payout destination payloads.",
+      "type": "object",
+      "properties": {
+        "withdrawalId": { "type": "string" },
+        "creatorUid": { "type": "string" },
+        "payoutDestinationEncrypted": { "type": "string" }
+      },
+      "required": ["creatorUid", "payoutDestinationEncrypted"]
+    },
+    "DistributedLock": {
+      "title": "DistributedLock",
+      "description": "Server-only Firestore lease lock document for cross-instance serialization.",
+      "type": "object",
+      "properties": {
+        "lockKey": { "type": "string" },
+        "ownerToken": { "type": "string" },
+        "expiresAtMs": { "type": "number" }
+      },
+      "required": ["lockKey", "ownerToken", "expiresAtMs"]
+    },
+    "RateLimitBucket": {
+      "title": "RateLimitBucket",
+      "description": "Server-only shared sliding-window rate limit counter.",
+      "type": "object",
+      "properties": {
+        "keyHash": { "type": "string" },
+        "count": { "type": "number" },
+        "resetAt": { "type": "number" }
+      },
+      "required": ["keyHash", "count", "resetAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "PII-free discovery projection of an onboarded NixTalk member (never stores email or private financial state).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "username": { "type": "string", "maxLength": 60 },
+        "photoURL": { "type": "string", "maxLength": 2048 },
+        "avatar": { "type": "string", "maxLength": 2048 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "gender": { "type": "string" },
+        "nativeLanguages": { "type": "array", "items": { "type": "string" } },
+        "learningLanguages": { "type": "array", "items": { "type": "string" } },
+        "nativeLanguageCode": { "type": "string", "maxLength": 16 },
+        "targetLanguageCode": { "type": "string", "maxLength": 16 },
+        "proficiencyLevels": { "type": "object" },
+        "learningGoals": { "type": "array", "items": { "type": "string" } },
+        "interests": { "type": "array", "items": { "type": "string" } },
+        "countryCode": { "type": "string", "maxLength": 10 },
+        "countryName": { "type": "string", "maxLength": 80 },
+        "countryFlag": { "type": "string", "maxLength": 16 },
+        "profileVisibility": { "type": "string", "enum": ["public", "partners"] },
+        "fieldVisibility": { "type": "object" },
+        "groupDiscovery": { "type": "object" },
+        "showOnlineStatus": { "type": "boolean" },
+        "isOnline": { "type": "boolean" },
+        "lastActiveAt": { "type": "string" },
+        "isLiveStreaming": { "type": "boolean" },
+        "currentStreamRoomId": { "type": "string" },
+        "hoursSpoken": { "type": "number" },
+        "streakDays": { "type": "number" },
+        "followersCount": { "type": "number" },
+        "followingCount": { "type": "number" },
+        "totalActiveTimeMillis": { "type": "number" },
+        "onboardingCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "displayName", "profileVisibility"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserProfile",
       "description": "User profiles collection indexed by user authentication UID."
+    },
+    "/publicProfiles/{userId}": {
+      "schema": "PublicProfile",
+      "description": "PII-free discovery index for non-private members."
     },
     "/users/{userId}/followers/{followerId}": {
       "schema": "Follower",
@@ -1398,6 +1650,94 @@
     "/users/{userId}/transactions/{txId}": {
       "schema": "DiamondTransaction",
       "description": "Server-only Diamond transaction ledger (owner read-only)."
+    },
+    "/users/{userId}/purchasedDiamondLedger/{entryId}": {
+      "schema": "PurchasedDiamondLedgerEntry",
+      "description": "Server-only Purchased Diamonds ledger (owner read-only)."
+    },
+    "/users/{userId}/rewardDiamondLedger/{entryId}": {
+      "schema": "RewardDiamondLedgerEntry",
+      "description": "Server-only Reward Diamonds ledger (owner read-only)."
+    },
+    "/users/{userId}/creatorEarningsLedger/{entryId}": {
+      "schema": "CreatorEarningLedgerEntry",
+      "description": "Server-only Creator Earnings ledger (owner read-only)."
+    },
+    "/users/{userId}/weeklyClaims/{claimId}": {
+      "schema": "DailyClaim",
+      "description": "Server-only weekly streak reward claim locks."
+    },
+    "/users/{userId}/monthlyClaims/{monthId}": {
+      "schema": "DailyClaim",
+      "description": "Server-only monthly engagement reward claim locks."
+    },
+    "/users/{userId}/campaignClaims/{campaignId}": {
+      "schema": "DailyClaim",
+      "description": "Server-only growth campaign milestone claim locks."
+    },
+    "/users/{userId}/verifiedShares/{shareId}": {
+      "schema": "FollowerReward",
+      "description": "Server-only deduplicated share verification markers."
+    },
+    "/users/{userId}/holderSnapshots/{dayId}": {
+      "schema": "DailyActivity",
+      "description": "Server-only daily Purchased Diamond balance snapshots for Holder rolling average."
+    },
+    "/users/{userId}/giftHistory/{giftTxId}": {
+      "schema": "GiftTransaction",
+      "description": "Per-user sent and received gift history (owner read-only)."
+    },
+    "/economyConfigs/{configId}": {
+      "schema": "EconomyConfig",
+      "description": "Active server-authoritative economy configuration."
+    },
+    "/economyConfigHistory/{versionId}": {
+      "schema": "EconomyConfig",
+      "description": "Historical archived versions of economy configuration."
+    },
+    "/economyAuditLogs/{logId}": {
+      "schema": "EconomyConfig",
+      "description": "Admin financial & config change audit trail."
+    },
+    "/diamondOrders/{orderId}": {
+      "schema": "DiamondOrder",
+      "description": "Diamond package purchase orders and payment callback records."
+    },
+    "/giftTransactions/{giftTxId}": {
+      "schema": "GiftTransaction",
+      "description": "Immutable virtual gift transactions."
+    },
+    "/creatorApplications/{uid}": {
+      "schema": "CreatorApplication",
+      "description": "Creator monetization eligibility & review records."
+    },
+    "/withdrawalRequests/{reqId}": {
+      "schema": "WithdrawalRequest",
+      "description": "Creator earnings withdrawal requests and settlement state."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": "PrivateFinancialState",
+      "description": "Owner-read-only, server-written private Diamond balances and Creator Earnings state."
+    },
+    "/users/{userId}/verifiedLessons/{lessonId}": {
+      "schema": "VerifiedLesson",
+      "description": "Server-verified English Academy & Exam Prep lesson completions."
+    },
+    "/payoutSecrets/{secretId}": {
+      "schema": "PayoutSecret",
+      "description": "Server-only encrypted payout destination details."
+    },
+    "/creatorPayoutSecrets/{uid}": {
+      "schema": "PayoutSecret",
+      "description": "Server-only encrypted creator application payout details."
+    },
+    "/distributedLocks/{lockId}": {
+      "schema": "DistributedLock",
+      "description": "Server-only distributed transaction leases."
+    },
+    "/rateLimits/{bucketId}": {
+      "schema": "RateLimitBucket",
+      "description": "Server-only distributed API rate limit buckets."
     }
   }
 }

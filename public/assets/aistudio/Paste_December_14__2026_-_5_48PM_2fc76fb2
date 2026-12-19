@@ -1,0 +1,1130 @@
+# NIXTALK DIAMOND ECONOMY
+## COMPLETE BUSINESS MODEL, VIRTUAL CURRENCY, VIP PRESTIGE, REWARDS, GIFTS & CREATOR ECOSYSTEM
+
+### MASTER IMPLEMENTATION PROMPT FOR GEMINI
+
+You are the lead product architect, senior full-stack engineer, financial systems architect, security engineer, and startup technology partner for NixTalk.
+
+We are building a real startup product, not a demo, experiment, or collection of disconnected screens.
+
+Your task is to implement the complete NixTalk Diamond Economy inside the existing application.
+
+This system must combine:
+
+1. Virtual Diamond Currency.
+2. Diamond Purchasing.
+3. Separate Reward Diamonds.
+4. Daily, Weekly, and Monthly Engagement Rewards.
+5. Diamond Holder Levels.
+6. Lifetime VIP Prestige Levels.
+7. Virtual Gifts.
+8. Creator Monetization.
+9. Creator Earnings.
+10. Creator Withdrawals.
+11. Reward Campaigns.
+12. User Retention and Engagement.
+13. VIP Benefits and Exclusive Experiences.
+14. Wallet and Transaction History.
+15. Administration and Economy Analytics.
+
+This is the previously planned NixTalk Diamond Economy, expanded with the additional business concepts discussed recently.
+
+Do not reduce the project to a simple wallet or balance counter.
+
+Build a complete integrated economy.
+
+---
+
+# 1. CORE BUSINESS VISION
+
+NixTalk Diamonds are a premium virtual platform currency.
+
+They are designed to increase engagement, strengthen social interaction, support creators, unlock premium experiences, and create an internal economy.
+
+Diamonds are NOT real money, cash deposits, bank balances, or guaranteed monetary-value assets.
+
+At launch:
+
+- Ordinary users cannot redeem Diamonds for cash.
+- Diamonds cannot be transferred into real-world money.
+- Reward Diamonds cannot become withdrawable cash.
+- Creator Earnings are maintained separately.
+- Eligible creators may receive Creator Earnings from qualifying virtual gifts funded through Purchased Diamonds.
+- NixTalk Pro remains a separate subscription product.
+
+The business objective is to make NixTalk Diamonds desirable, useful, rewarding, and valuable within the NixTalk platform.
+
+The economy must support users in Pakistan and international markets.
+
+---
+
+# 2. THREE SEPARATE LEDGERS
+
+This is the foundation of the entire economy.
+
+Implement three completely independent accounting systems.
+
+## A. PURCHASED DIAMONDS
+
+Purchased Diamonds are acquired through verified purchases.
+
+They are used for eligible virtual economy activities, including:
+
+- Sending gifts.
+- Accessing selected premium experiences.
+- Purchasing approved virtual items.
+- Unlocking selected platform privileges.
+- Participating in approved Diamond-based activities.
+
+Requirements:
+
+- Separate balance.
+- Immutable purchase ledger.
+- Purchase history.
+- Refund handling.
+- Verified payment callbacks.
+- Server-controlled package pricing.
+- Idempotency.
+- Duplicate transaction protection.
+
+Do not give Purchased Diamonds a guaranteed cash redemption value.
+
+## B. REWARD DIAMONDS
+
+Reward Diamonds are earned through approved platform activities.
+
+Examples:
+
+- Daily engagement.
+- Weekly streaks.
+- Monthly engagement.
+- Learning achievements.
+- Genuine follower milestones.
+- Verified referral campaigns.
+- Special events.
+
+Requirements:
+
+- Separate balance.
+- Separate transaction history.
+- Server-authoritative reward eligibility.
+- Reward limits.
+- Unique claim IDs.
+- Atomic credits.
+- Anti-abuse protection.
+
+Reward Diamonds must not be withdrawn or converted into Creator Earnings.
+
+## C. CREATOR EARNINGS
+
+Creator Earnings are a separate cash-denominated accounting ledger representing eligible revenue shares from gifts funded by Purchased Diamonds.
+
+They must contain:
+
+- Pending earnings.
+- Available earnings.
+- Reserved withdrawal funds.
+- Paid earnings.
+- Adjustments.
+- Reversals.
+
+Only eligible creators may withdraw approved Creator Earnings.
+
+Never combine Creator Earnings with either Diamond balance.
+
+Every earning must reference the original gift transaction and its approved revenue calculation.
+
+---
+
+# 3. DIAMOND PURCHASE PACKAGES
+
+Implement a complete Diamond purchasing system.
+
+The previously discussed package range:
+
+- 100 Diamonds: $0.99.
+- Maximum package: 16,000 Diamonds for $79.99.
+
+Intermediate package prices must be configurable and must not be invented as final approved business prices.
+
+Suggested package names:
+
+- Starter.
+- Basic.
+- Standard.
+- Popular.
+- Premium.
+- Ultimate.
+
+Each package must have:
+
+- Package ID.
+- Name.
+- Diamond quantity.
+- Price.
+- Currency.
+- Optional promotional bonus.
+- Region eligibility.
+- Active status.
+- Display priority.
+
+Support regional pricing architecture.
+
+Pakistan and international users must be supported.
+
+Payment integrations must use a secure server-side abstraction.
+
+Do not simulate payments or credit Diamonds based on client-side success messages.
+
+If no provider is configured, implement the architecture and clearly mark live payments as unavailable pending configuration.
+
+---
+
+# 4. ORIGINAL DAILY, WEEKLY AND MONTHLY REWARD PLAN
+
+This is a particularly important part of the original NixTalk business model.
+
+Implement the following primary proposed launch schedule.
+
+## DAILY ENGAGEMENT REWARD
+
+Requirement:
+
+- Two hours of verified qualifying active usage.
+- Reward: 5 Reward Diamonds.
+- Maximum: One daily reward claim.
+
+A login alone must not qualify.
+
+Opening the app and leaving it running in the background must not count as genuine active usage.
+
+## WEEKLY STREAK REWARD
+
+Requirement:
+
+- Seven consecutive qualifying active days.
+- Reward: 10 Reward Diamonds.
+- One reward per qualifying seven-day streak period.
+
+## MONTHLY ENGAGEMENT REWARD
+
+Requirement:
+
+- Twenty qualifying active days during a calendar month.
+- Reward: 50 Reward Diamonds.
+- One reward per calendar month.
+
+## PRIMARY REWARD POLICY
+
+| Reward | Eligibility | Amount |
+|---|---|---:|
+| Daily | 2 hours qualifying active usage | 5 |
+| Weekly | 7 consecutive qualifying days | 10 |
+| Monthly | 20 qualifying active days | 50 |
+
+These three reward categories must have separate claim IDs, records, eligibility checks, and limits.
+
+Do not accidentally duplicate or stack alternative reward policies.
+
+IMPORTANT: Inspect the existing application and existing server-authoritative daily reward implementation before changing it. The current production-independent codebase may already use a different activity threshold. Do not silently change existing reward behavior or production user entitlements. Treat the above schedule as the planned target policy requiring migration and explicit product configuration.
+
+## ALTERNATIVE REWARD MODEL — INACTIVE
+
+A later alternative was also discussed:
+
+- 30 minutes: 1 Diamond.
+- 60 minutes: 2 Diamonds.
+- 120 minutes: 3 Diamonds.
+- 7-day streak: 5 Diamonds.
+- 15-day streak: 10 Diamonds.
+- 30-day streak: 20 Diamonds.
+
+This is an alternative experiment, not an additional reward layer.
+
+Keep it inactive and configurable.
+
+Do not combine it with the primary 5/10/50 schedule without explicit owner approval.
+
+---
+
+# 5. REWARD CENTER AND RETENTION ENGINE
+
+Create a complete Reward Center.
+
+Users should be able to see:
+
+- Today's qualifying activity.
+- Daily progress.
+- Daily reward availability.
+- Weekly streak progress.
+- Consecutive active days.
+- Monthly qualifying days.
+- Monthly reward progress.
+- Claimed rewards.
+- Available rewards.
+- Reward history.
+- Upcoming reward eligibility.
+
+Example:
+
+Daily progress: 90 / 120 minutes.
+
+Weekly streak: 5 / 7 days.
+
+Monthly progress: 16 / 20 qualifying days.
+
+Use clear visual progress indicators.
+
+Never show a reward as claimed until the server confirms the transaction.
+
+## Reward Anti-Fraud
+
+Use:
+
+- Server timestamps.
+- Authoritative heartbeat validation.
+- Session tracking.
+- Foreground activity evidence.
+- Inactivity detection.
+- Daily boundary rules.
+- Idempotency.
+- Atomic claims.
+- Rate limits.
+- Replay prevention.
+
+Do not trust client-supplied elapsed time.
+
+A user must not earn activity rewards through automated requests or idle background sessions.
+
+---
+
+# 6. ADDITIONAL GROWTH REWARDS
+
+Create a configurable campaign engine.
+
+Previously discussed proposed rewards:
+
+## Follower Milestones
+
+| Genuine Followers | Proposed Reward |
+|---|---:|
+| 50 | 25 Diamonds |
+| 100 | 40 Diamonds |
+| 500 | 100 Diamonds |
+| 1,000 | 200 Diamonds |
+
+## Sharing Campaigns
+
+Previously discussed proposals:
+
+- Share with 10 genuine people: 3 Diamonds.
+- Share in 5 eligible groups: 3 Diamonds.
+
+## Other Campaigns
+
+Support:
+
+- Verified referrals.
+- Learning achievements.
+- Special events.
+- Seasonal promotions.
+- Community engagement.
+- Approved platform campaigns.
+
+These amounts and campaigns must remain configurable and require reliable verification.
+
+Do not reward fake followers, self-referrals, automated clicks, duplicate submissions, or unverifiable sharing.
+
+Prevent duplicate milestone claims.
+
+---
+
+# 7. DUAL-TIER DIAMOND PRESTIGE SYSTEM
+
+This is a major new addition to the Diamond Economy.
+
+We want users with significant Diamond holdings and users with substantial historical Diamond spending to receive meaningful additional value.
+
+Implement two independent prestige systems.
+
+## A. DIAMOND HOLDER LEVEL
+
+This level is based on the user's current eligible Purchased Diamond Balance.
+
+It represents current Diamond Holding Power.
+
+Proposed initial thresholds:
+
+| Holder Level | Purchased Diamond Balance |
+|---|---:|
+| Holder 1 | 5,000+ |
+| Holder 2 | 15,000+ |
+| Holder 3 | 30,000+ |
+| Holder 4 | 50,000+ |
+| Holder 5 | 100,000+ |
+| Holder 6 | 250,000+ |
+
+These thresholds are proposed business settings, not immutable values.
+
+Keep them configurable.
+
+Holder Level may grant:
+
+- Temporary Holder Badge.
+- Exclusive profile frame.
+- Premium chat effects.
+- Selected exclusive gift access.
+- Selected premium Voice Room access.
+- Priority support.
+- Room hosting conveniences.
+- Exclusive events.
+- Advanced profile customization.
+- Special platform experiences.
+
+### Holder Balance Measurement
+
+Three methods were discussed:
+
+1. Instant current balance.
+2. Seven- or fourteen-day average balance.
+3. Monthly balance snapshot.
+
+The recommended starting proposal is a rolling seven-day average of eligible Purchased Diamond Balance.
+
+However, do not hardcode this policy.
+
+Implement a configurable calculation policy and clearly identify the selected method as awaiting owner approval.
+
+Protect against temporary balance inflation, manipulation, refunds, and balance transfers if such transfers are ever introduced.
+
+Reward Diamonds must not count toward Holder Level.
+
+## B. LIFETIME VIP LEVEL
+
+This level is based on eligible lifetime Purchased Diamond spending.
+
+It represents long-term loyalty and platform contribution.
+
+Previously discussed proposed range:
+
+5,000 to 500,000 eligible lifetime Diamonds spent.
+
+Suggested initial tiers:
+
+| VIP Tier | Lifetime Eligible Spending |
+|---|---:|
+| Silver VIP | 5,000 |
+| Gold VIP | 25,000 |
+| Platinum VIP | 100,000 |
+| Diamond Elite | 500,000 |
+
+Additional intermediate tiers can be added through configuration.
+
+VIP benefits may include:
+
+- Permanent VIP badge.
+- Exclusive profile decoration.
+- Premium themes.
+- Animated identity effects.
+- Exclusive gifts.
+- VIP events.
+- Priority support.
+- Special community access.
+- Early access to selected features.
+- Premium room experiences.
+- Special recognition.
+
+### Lifetime VIP Rules
+
+- Count only eligible Purchased Diamond spending.
+- Do not count Reward Diamonds.
+- Do not count refunded transactions.
+- Do not count reversed or failed transactions.
+- Do not count duplicate transactions.
+- Do not count uncompleted gifts.
+- Do not count unverified payments.
+- Maintain an auditable lifetime spending ledger.
+
+The proposed policy is that earned VIP badges remain permanent after qualification.
+
+However, additional temporary benefits may have separate eligibility conditions.
+
+Do not silently revoke lifetime VIP status when the user spends remaining Diamonds.
+
+---
+
+# 8. COMBINED HOLDER AND VIP EXPERIENCE
+
+Both prestige systems must operate independently.
+
+Example A:
+
+User A:
+
+- Current Purchased Balance: 100,000.
+- Lifetime Eligible Spending: 5,000.
+
+Result:
+
+- High Holder Level.
+- Silver VIP.
+
+Example B:
+
+User B:
+
+- Current Purchased Balance: 2,000.
+- Lifetime Eligible Spending: 500,000.
+
+Result:
+
+- Low or no active Holder Level.
+- Diamond Elite VIP.
+
+Both users receive benefits from their respective qualification systems.
+
+Benefits may combine where appropriate, but avoid duplicate discounts or redundant privileges.
+
+Public profiles may optionally show:
+
+- Holder Badge.
+- Lifetime VIP Badge.
+- Creator Badge.
+- Verified Status.
+
+Wallet balances and lifetime spending must remain private unless the user explicitly chooses to display them.
+
+---
+
+# 9. VIP DISCOUNTS AND SPECIAL PRIVILEGES
+
+The following options were discussed but not finalized:
+
+- No discounts; privileges only.
+- Discounts on selected exclusive gifts.
+- Tier-based discounts on all gifts.
+
+Do not activate general discounts automatically.
+
+Implement a configurable benefit engine capable of supporting selected-gift privileges and future approved discounts.
+
+The recommended business direction is to prioritize exclusive benefits, recognition, convenience, and premium experiences rather than permanently reducing all gift prices.
+
+Never let discounts create negative platform revenue or bypass financial validation.
+
+---
+
+# 10. VIRTUAL GIFT ECONOMY
+
+Implement the configurable gift catalog.
+
+Previously proposed gifts:
+
+| Gift | Diamond Cost |
+|---|---:|
+| Heart | 10 |
+| Rose | 25 |
+| Super Star | 50 |
+| Crown | 100 |
+| Car | 500 |
+| Phoenix | 1,000 |
+| Castle | 5,000 |
+| Universe | 10,000 |
+
+Gift costs must be centrally controlled.
+
+Support:
+
+- Gift images.
+- Animations.
+- Sound effects.
+- Categories.
+- Featured gifts.
+- Limited-time gifts.
+- VIP-exclusive gifts.
+- Room-exclusive gifts.
+
+Gift locations:
+
+- Private Chat.
+- Voice Rooms.
+- User Profiles.
+- Creator Profiles.
+
+A gift must be committed atomically.
+
+A notification or animation failure must never create an inconsistent financial transaction.
+
+---
+
+# 11. CREATOR MONETIZATION
+
+Implement the full creator ecosystem.
+
+The proposed initial creator eligibility model included:
+
+- Minimum age: 18.
+- Account age: 30 days.
+- At least 50 genuine followers.
+- Verified identity.
+- Good account standing.
+- No serious fraud violations.
+
+These are configurable proposed rules requiring business and legal approval.
+
+Receiving gifts and withdrawing money are separate permissions.
+
+Support:
+
+- Creator applications.
+- Verification.
+- Approval and rejection.
+- Creator profiles.
+- Creator analytics.
+- Gift history.
+- Earnings history.
+- Account suspension.
+- Withdrawal eligibility.
+
+Do not expose private identity documents.
+
+---
+
+# 12. CREATOR REVENUE SHARING
+
+The previously discussed proposal was:
+
+50% Creator / 50% NixTalk Platform.
+
+Keep this configurable.
+
+Apply it only to eligible net revenue generated from gifts funded by Purchased Diamonds.
+
+Do not assume one Diamond equals one dollar or any fixed cash value.
+
+The server must calculate:
+
+- Gift Diamond cost.
+- Applicable purchase revenue basis.
+- Gross eligible revenue.
+- Platform share.
+- Creator share.
+- Applicable percentages.
+- Settlement status.
+
+Store the exact calculation used for every earning.
+
+Historical settled earnings must not change when the split configuration changes.
+
+Reward Diamond gifts must not generate withdrawable Creator Earnings.
+
+---
+
+# 13. CREATOR WITHDRAWALS
+
+Previously discussed proposed minimum withdrawal amounts:
+
+- Pakistan: PKR 10,000.
+- International: $25.
+
+Keep these configurable pending approval.
+
+Implement:
+
+- Available earnings.
+- Pending earnings.
+- Reserved earnings.
+- Withdrawal requests.
+- Manual review.
+- Approval.
+- Rejection.
+- Processing.
+- Paid.
+- Failed.
+- Cancellation.
+
+Never allow ordinary users to withdraw Diamonds.
+
+Only eligible creators can request withdrawals of approved Creator Earnings.
+
+Do not claim live payouts are operational until a real payout provider is configured and verified.
+
+---
+
+# 14. WALLET AND FINANCIAL HISTORY
+
+Build a complete wallet with separate sections:
+
+- Purchased Diamonds.
+- Reward Diamonds.
+- Spendable Diamond Balance.
+- Pending Creator Earnings.
+- Available Creator Earnings.
+- Reserved Withdrawal Amount.
+- Paid Creator Earnings.
+- Purchase History.
+- Reward History.
+- Gift History.
+- Withdrawal History.
+
+Every financial event must have an immutable transaction record.
+
+Use atomic transactions, idempotency, and reconciliation.
+
+Never permit client-side balance modifications.
+
+---
+
+# 15. ADMINISTRATION AND ECONOMY CONTROL
+
+Authorized administrators should be able to configure:
+
+- Diamond packages.
+- Gift prices.
+- Gift catalog.
+- Reward policies.
+- Daily, weekly, monthly rewards.
+- Reward campaign limits.
+- Holder thresholds.
+- Holder calculation method.
+- VIP thresholds.
+- VIP benefits.
+- Exclusive gifts.
+- Discount policy.
+- Creator eligibility.
+- Creator revenue share.
+- Withdrawal minimums.
+- Country availability.
+- Feature activation.
+
+All configuration changes must be:
+
+- Server-authorized.
+- Audited.
+- Timestamped.
+- Versioned.
+- Historically traceable.
+
+Do not trust client-side administrator flags.
+
+Use the existing NixTalk authorization architecture.
+
+---
+
+# 16. USER EXPERIENCE AND PROFILE PRESTIGE
+
+Build a premium but simple user experience.
+
+The user should understand:
+
+- How many Purchased Diamonds they have.
+- How many Reward Diamonds they have.
+- Their Holder Level.
+- Their Lifetime VIP Level.
+- Their progress to the next tier.
+- Their unlocked privileges.
+- Their gift history.
+- Their reward progress.
+
+## Prestige Profile
+
+Support optional public badges:
+
+- Holder Level Badge.
+- Lifetime VIP Badge.
+- Creator Badge.
+- Verified Badge.
+
+Do not publicly reveal private wallet balances or spending history by default.
+
+The user must be able to choose whether to display selected prestige indicators.
+
+## Reward Center
+
+Display:
+
+- Daily activity progress.
+- Weekly streak.
+- Monthly qualifying days.
+- Reward eligibility.
+- Claimed rewards.
+- Upcoming milestones.
+
+## VIP Center
+
+Display:
+
+- Current Holder Level.
+- Holder qualification progress.
+- Current Lifetime VIP Level.
+- Next VIP milestone.
+- Unlocked benefits.
+- VIP history.
+
+Use the existing NixTalk design system.
+
+Do not redesign unrelated application screens.
+
+---
+
+# 17. STARTUP GROWTH AND BUSINESS ANALYTICS
+
+This economy must support measurable startup growth.
+
+Create a secure analytics architecture.
+
+Track:
+
+## User Retention
+
+- Daily Active Users.
+- Weekly Active Users.
+- Monthly Active Users.
+- Day-1 retention.
+- Day-7 retention.
+- Day-30 retention.
+- Consecutive activity.
+- Reward engagement.
+
+## Diamond Economy
+
+- Purchased Diamonds issued.
+- Reward Diamonds issued.
+- Diamonds spent.
+- Diamonds remaining.
+- Gift transaction volume.
+- Active Diamond holders.
+- VIP distribution.
+- Average spending.
+- Package conversion.
+
+## Creator Economy
+
+- Active creators.
+- Gifts received.
+- Creator earnings.
+- Pending withdrawals.
+- Paid withdrawals.
+- Creator retention.
+
+## Business Health
+
+- Purchase revenue.
+- Refunds.
+- Payment fees.
+- Eligible creator share.
+- Platform share.
+- Gift activity.
+- Reward Diamond issuance.
+- Promotional costs.
+- Fraud and abuse rates.
+
+Do not treat issued Diamonds as company revenue.
+
+Keep purchase cash revenue, virtual currency liabilities/entitlements, Creator Earnings, and platform share conceptually and technically separate.
+
+Provide data suitable for future cohort analysis and economy balancing.
+
+Do not expose private financial analytics to ordinary users.
+
+---
+
+# 18. ECONOMY BALANCING AND SUSTAINABILITY
+
+This is a critical startup requirement.
+
+The economy must not distribute unlimited rewards without measuring their effect.
+
+Build configurable limits and analytics.
+
+Track:
+
+- Reward Diamond issuance.
+- Reward Diamond spending.
+- Purchased Diamond spending.
+- Gift conversion.
+- Creator earnings obligations.
+- VIP benefit costs.
+- Promotions.
+- Abuse and fraudulent claims.
+
+Do not automatically change reward amounts based on unverified assumptions.
+
+Support controlled experiments and versioned policies.
+
+Keep experiments disabled until approved.
+
+Do not let reward issuance create a false impression of cash value.
+
+Do not make core communication, learning, or accessibility features dependent on purchasing Diamonds.
+
+---
+
+# 19. FIRESTORE ARCHITECTURE AND SECURITY
+
+Inspect the existing NixTalk database before creating collections.
+
+Do not blindly duplicate existing wallet or reward collections.
+
+Design a consistent schema for:
+
+- Wallet summaries.
+- Purchased Diamond ledger.
+- Reward Diamond ledger.
+- Creator earnings ledger.
+- Gift catalog.
+- Gift transactions.
+- Purchase records.
+- Reward claims.
+- Activity sessions.
+- Holder qualification history.
+- Lifetime VIP history.
+- Creator profiles.
+- Creator verification.
+- Withdrawals.
+- Economy configuration.
+- Admin audit logs.
+
+All privileged financial writes must remain server-side.
+
+Preserve existing Firestore Security Rules protections.
+
+Do not weaken the recently implemented security remediation.
+
+Protect against:
+
+- Double spending.
+- Replay attacks.
+- Fake activity.
+- Duplicate reward claims.
+- Fake payment callbacks.
+- Unauthorized balance changes.
+- Negative balances.
+- Self-referrals.
+- Fake followers.
+- Unauthorized VIP assignment.
+- Unauthorized withdrawal approval.
+- Privilege escalation.
+
+---
+
+# 20. EXISTING SYSTEM COMPATIBILITY AND MIGRATION
+
+NixTalk already has an existing user base and existing reward infrastructure.
+
+Inspect all existing fields, services, and transactions before changing anything.
+
+Preserve:
+
+- Existing Purchased Diamond balances where identifiable.
+- Existing Reward Diamond balances where identifiable.
+- Existing daily reward claims.
+- Existing follower rewards.
+- Existing user profiles.
+- Existing messaging.
+- Existing Voice Rooms.
+- Existing learning progress.
+- Existing creator-related data.
+
+Never guess the origin of legacy Diamond balances.
+
+If historical origin cannot be established, preserve the balance as a separate legacy category until an approved reconciliation policy exists.
+
+Create an idempotent migration plan.
+
+Do not run migrations against production.
+
+Do not reset balances.
+
+Do not delete legacy transactions.
+
+---
+
+# 21. IMPLEMENTATION WORKFLOW
+
+Work directly in the actual NixTalk codebase.
+
+Follow this order:
+
+1. Inspect the existing economy architecture.
+2. Identify existing balance fields and reward flows.
+3. Inspect security remediation.
+4. Design the financial ledgers.
+5. Design the reward engine.
+6. Design the dual-tier prestige system.
+7. Implement server-side financial services.
+8. Implement Diamond purchases.
+9. Implement gifts.
+10. Implement Creator Earnings.
+11. Implement withdrawals.
+12. Implement Holder and VIP calculations.
+13. Implement Reward Center.
+14. Implement Wallet.
+15. Integrate gifts into Chat and Voice Rooms.
+16. Integrate badges and privileges into Profiles.
+17. Implement Admin configuration.
+18. Implement analytics.
+19. Add tests.
+20. Run regression checks.
+
+Do not implement fake functionality.
+
+Do not build disconnected UI screens.
+
+All balance-changing operations must use trusted server-side services.
+
+---
+
+# 22. TESTING REQUIREMENTS
+
+Test:
+
+## Diamond Accounting
+- Purchased and Reward balances are separate.
+- Creator Earnings are separate.
+- Clients cannot modify financial balances.
+- Negative balances are impossible.
+- Transactions reconcile.
+
+## Rewards
+- Daily 5-Diamond reward.
+- Weekly 10-Diamond reward.
+- Monthly 50-Diamond reward.
+- Alternative policy remains inactive.
+- Duplicate claims are prevented.
+- Heartbeat manipulation fails.
+- Timezone and month boundaries work.
+
+## Holder Levels
+- Correct Purchased Diamond balance calculation.
+- Configurable average or snapshot method.
+- Reward Diamonds excluded.
+- Refunds and reversals handled.
+- Temporary balance inflation addressed.
+
+## Lifetime VIP
+- Correct eligible lifetime spending.
+- Refunds excluded.
+- Duplicate gifts excluded.
+- Reward Diamonds excluded.
+- Lifetime status persists after qualification.
+
+## Gifts
+- Correct gift prices.
+- Insufficient balance rejected.
+- Duplicate gift prevention.
+- Concurrent spending protection.
+- Creator earnings calculated correctly.
+
+## Creator System
+- Eligibility checks.
+- Verification.
+- Revenue sharing.
+- Withdrawal limits.
+- Reserved funds.
+- Rejection and release.
+- Verified settlement.
+
+## Security
+- Unauthorized requests rejected.
+- Client-side financial writes denied.
+- User impersonation rejected.
+- Admin authorization verified.
+- Replay attacks rejected.
+- Concurrent transactions safe.
+
+Run existing tests and Firebase Emulator tests where available.
+
+Never claim skipped tests passed.
+
+---
+
+# 23. BUSINESS DECISIONS THAT MUST REMAIN CONFIGURABLE
+
+The following items were discussed but not fully finalized:
+
+1. Intermediate Diamond package prices.
+2. Exact VIP tier thresholds beyond the initial examples.
+3. Holder balance qualification method: instant, rolling average, or monthly snapshot.
+4. VIP gift discount policy.
+5. Additional temporary VIP privileges.
+6. Exact VIP benefit catalog.
+7. Creator eligibility exceptions.
+8. Exact net revenue basis for the 50/50 split.
+9. Regional payout methods.
+10. Reward policy migration from existing implementation.
+11. Campaign reward amounts.
+12. Additional monthly or seasonal campaigns.
+
+Do not invent final values.
+
+Create configurable settings and clearly list decisions requiring product-owner approval.
+
+Recommended starting proposals may be documented, but they must not silently become permanent policy.
+
+---
+
+# 24. FINAL DELIVERY REPORT
+
+After implementation, provide:
+
+1. Complete economy architecture.
+2. Exact files created.
+3. Exact files modified.
+4. Firestore schemas.
+5. Wallet and ledger design.
+6. Purchase system.
+7. Reward Engine.
+8. Daily/Weekly/Monthly reward implementation.
+9. Holder Level implementation.
+10. Lifetime VIP implementation.
+11. Gift system.
+12. Creator monetization.
+13. Withdrawal workflow.
+14. Admin configuration.
+15. Analytics.
+16. Migration plan.
+17. Security review.
+18. Tests passed.
+19. Tests failed.
+20. Tests skipped.
+21. Build and TypeScript results.
+22. External provider requirements.
+23. Unresolved business decisions.
+24. Incomplete functionality.
+
+Use the following statuses:
+
+- Implemented and tested.
+- Implemented, external configuration required.
+- Implemented, emulator verification pending.
+- Partially implemented.
+- Not implemented.
+
+Do not claim production readiness without completing relevant security and financial verification.
+
+---
+
+# FINAL EXECUTION REQUIREMENTS
+
+Implement the complete NixTalk Diamond Economy as one integrated product system.
+
+Preserve existing features and user data.
+
+Do not deploy.
+
+Do not modify production data.
+
+Do not expose secrets.
+
+Do not add paid services without approval.
+
+Do not weaken security.
+
+Do not turn proposed business values into fixed policy without approval.
+
+Do not stop after writing a design document.
+
+Inspect the actual application, implement the features, integrate them, test them, and provide a complete engineering report.
+
+The result must be a secure, scalable, premium virtual economy that supports NixTalk's long-term startup growth.

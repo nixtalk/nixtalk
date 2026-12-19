@@ -1,6 +1,8 @@
 import {
   doc,
   getDoc,
+  setDoc,
+  deleteDoc,
   updateDoc,
   serverTimestamp,
   collection,
@@ -13,6 +15,8 @@ import {
   ProfileVisibility,
   UserProfile,
 } from '../types';
+import { PRIVATE_FINANCIAL_FIELDS } from './economyConfig';
+import { isExcludedLegacyCategory } from '../data/categories';
 
 export const DEFAULT_FIELD_VISIBILITY: Required<ProfileFieldVisibilitySettings> = {
   bio: 'everyone',
@@ -97,9 +101,12 @@ export function canViewProfileField(
  */
 export function stripProfilePII<T extends Partial<UserProfile>>(profile: T, isSelf: boolean = false): T {
   if (!profile || isSelf) return profile;
-  const sanitized = { ...profile };
+  const sanitized = { ...profile } as Record<string, any>;
   delete sanitized.email;
-  return sanitized;
+  for (const field of PRIVATE_FINANCIAL_FIELDS) {
+    delete sanitized[field];
+  }
+  return sanitized as T;
 }
 
 /**
@@ -136,6 +143,7 @@ export function filterProfileByFieldVisibility(
   };
 
   const base = stripProfilePII(profile, isSelf);
+  const ps = base.prestigeSettings;
   const filtered: UserProfile = {
     ...base,
     bio: visibleFields.bio ? base.bio : '',
@@ -153,6 +161,12 @@ export function filterProfileByFieldVisibility(
     totalActiveTimeMillis: visibleFields.practiceTime ? (base.totalActiveTimeMillis ?? 0) : 0,
     isLiveStreaming: visibleFields.streamingStatus ? base.isLiveStreaming : false,
     currentStreamRoomId: visibleFields.streamingStatus ? base.currentStreamRoomId : undefined,
+    holderLevel: isSelf || ps?.showHolderBadge !== false ? base.holderLevel : undefined,
+    holderLevelName: isSelf || ps?.showHolderBadge !== false ? base.holderLevelName : undefined,
+    vipTier: isSelf || ps?.showVipBadge !== false ? base.vipTier : 'none',
+    vipTierName: isSelf || ps?.showVipBadge !== false ? base.vipTierName : undefined,
+    creatorStatus: isSelf || ps?.showCreatorBadge !== false ? base.creatorStatus : undefined,
+    creatorVerified: isSelf || ps?.showVerifiedBadge !== false ? base.creatorVerified : false,
   };
 
   if (!isSelf && gv === 'private') {
@@ -162,6 +176,120 @@ export function filterProfileByFieldVisibility(
   }
 
   return { profile: filtered, visibleFields };
+}
+
+const PUBLIC_PROFILE_SAFE_KEYS = new Set<string>([
+  'uid',
+  'displayName',
+  'username',
+  'photoURL',
+  'avatar',
+  'bio',
+  'gender',
+  'nativeLanguages',
+  'learningLanguages',
+  'nativeLanguageCode',
+  'targetLanguageCode',
+  'proficiencyLevels',
+  'learningGoals',
+  'interests',
+  'countryCode',
+  'countryName',
+  'countryFlag',
+  'profileVisibility',
+  'fieldVisibility',
+  'groupDiscovery',
+  'showOnlineStatus',
+  'isOnline',
+  'lastActiveAt',
+  'isLiveStreaming',
+  'currentStreamRoomId',
+  'hoursSpoken',
+  'streakDays',
+  'followersCount',
+  'followingCount',
+  'totalActiveTimeMillis',
+  'creatorStatus',
+  'creatorVerified',
+  'vipTier',
+  'vipTierName',
+  'holderLevel',
+  'holderLevelName',
+  'prestigeSettings',
+  'onboardingCompleted',
+  'createdAt',
+]);
+
+export function buildPublicProfileSyncPayload(
+  uid: string,
+  profile: Record<string, any>
+): Record<string, any> {
+  const payload: Record<string, any> = {
+    uid,
+    displayName: String(profile.displayName || profile.name || 'Language Learner').trim().slice(0, 120) || 'Language Learner',
+    profileVisibility:
+      profile.profileVisibility === 'partners' || profile.profileVisibility === 'private'
+        ? profile.profileVisibility
+        : 'public',
+  };
+
+  for (const key of PUBLIC_PROFILE_SAFE_KEYS) {
+    if (key === 'uid' || key === 'displayName' || key === 'profileVisibility') continue;
+    const val = profile[key];
+    if (val === undefined) continue;
+    if (key === 'interests' && Array.isArray(val)) {
+      payload[key] = val.filter((item: unknown) => typeof item === 'string' && !isExcludedLegacyCategory(item));
+      continue;
+    }
+    if (key === 'bio' && typeof val === 'string') {
+      payload[key] = val.slice(0, 500);
+      continue;
+    }
+    if ((key === 'photoURL' || key === 'avatar') && typeof val === 'string') {
+      payload[key] = val.slice(0, 2048);
+      continue;
+    }
+    payload[key] = val;
+  }
+
+  return payload;
+}
+
+export async function syncOwnPublicProfile(
+  uid: string,
+  profile: Record<string, any> | null | undefined
+): Promise<void> {
+  if (!uid || uid === 'user_current' || !profile) return;
+  const pubRef = doc(db, 'publicProfiles', uid);
+  const visibility = profile.profileVisibility || 'public';
+  if (visibility === 'private' || profile.accountDeleted === true || Boolean(profile.deletedAt)) {
+    await deleteDoc(pubRef).catch(() => {});
+    return;
+  }
+
+  const payload = buildPublicProfileSyncPayload(uid, profile);
+  payload.updatedAt = serverTimestamp();
+  await setDoc(pubRef, payload, { merge: true }).catch(() => {});
+}
+
+export async function cleanupUserDiscoveryOnAccountDeletion(uid: string): Promise<void> {
+  if (!uid || uid === 'user_current') return;
+  const pubRef = doc(db, 'publicProfiles', uid);
+  const userRef = doc(db, 'users', uid);
+
+  await Promise.all([
+    deleteDoc(pubRef).catch(() => {}),
+    updateDoc(userRef, {
+      profileVisibility: 'private',
+      isOnline: false,
+      accountDeleted: true,
+      displayName: 'Deleted Account',
+      bio: '',
+      interests: [],
+      learningGoals: [],
+      updatedAt: serverTimestamp(),
+    }).catch(() => {}),
+  ]);
 }
 
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {

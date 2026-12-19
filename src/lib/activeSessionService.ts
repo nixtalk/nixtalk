@@ -18,8 +18,17 @@ export interface ActiveSession {
 
 let activeSessionId: string | null = null;
 let activeSessionType: 'voice_room' | 'app' = 'app';
+let activeUserId: string | null = null;
 let sessionStartTime: number = 0;
 let heartbeatInterval: any = null;
+let visibilityCleanup: (() => void) | null = null;
+
+function clearLifecycleListeners() {
+  if (visibilityCleanup) {
+    visibilityCleanup();
+    visibilityCleanup = null;
+  }
+}
 
 export async function startActiveSession(
   userId: string,
@@ -35,6 +44,7 @@ export async function startActiveSession(
   const sessionId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   activeSessionId = sessionId;
   activeSessionType = sessionType;
+  activeUserId = userId;
   sessionStartTime = Date.now();
 
   const sessionRef = doc(db, 'users', userId, 'activeSessions', sessionId);
@@ -54,15 +64,42 @@ export async function startActiveSession(
       updatedAt: serverTimestamp(),
     }).catch(() => {});
 
-    await sendActivityHeartbeat('start', sessionId, sessionType);
+    const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+    if (isVisible) {
+      await sendActivityHeartbeat('start', sessionId, sessionType);
+    }
 
-    // Periodic server-clocked heartbeat every 45s while session is active
+    // Periodic server-clocked heartbeat every 45s while foregrounded and active
     if (heartbeatInterval) clearInterval(heartbeatInterval);
     heartbeatInterval = setInterval(async () => {
-      if (activeSessionId && userId) {
+      const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      if (activeSessionId && userId && visible) {
         await sendActivityHeartbeat('heartbeat', activeSessionId, activeSessionType);
       }
     }, 45000);
+
+    clearLifecycleListeners();
+    if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+      const onVisibility = () => {
+        if (!activeSessionId || !activeUserId) return;
+        if (document.visibilityState === 'visible') {
+          void sendActivityHeartbeat('start', activeSessionId, activeSessionType);
+        } else {
+          void sendActivityHeartbeat('stop', activeSessionId, activeSessionType);
+        }
+      };
+      const onPageHide = () => {
+        if (activeSessionId && activeUserId) {
+          void sendActivityHeartbeat('stop', activeSessionId, activeSessionType);
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibility);
+      window.addEventListener('pagehide', onPageHide);
+      visibilityCleanup = () => {
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('pagehide', onPageHide);
+      };
+    }
 
     return sessionId;
   } catch (err) {
@@ -77,6 +114,9 @@ export async function stopActiveSession(userId: string): Promise<void> {
   const sessionId = activeSessionId;
   const sessionType = activeSessionType;
   activeSessionId = null;
+  activeUserId = null;
+
+  clearLifecycleListeners();
 
   if (heartbeatInterval) {
     clearInterval(heartbeatInterval);

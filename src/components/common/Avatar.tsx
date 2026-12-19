@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { RobotAvatar } from './RobotAvatar';
+import { getOptimizedCloudinaryUrl } from '../../lib/cloudinaryUrl';
 
 export interface AvatarProps {
   src?: string;
@@ -22,7 +23,10 @@ export const Avatar: React.FC<AvatarProps> = ({
 }) => {
   const [imageError, setImageError] = useState(false);
 
-  const normalizedSrc = typeof src === 'string' ? src.trim() : '';
+  const rawSrc = typeof src === 'string' ? src.trim() : '';
+  const avatarPreset =
+    size === 'xs' || size === 'sm' ? 'avatar_sm' : size === 'xl' ? 'avatar_lg' : 'avatar_md';
+  const normalizedSrc = rawSrc ? getOptimizedCloudinaryUrl(rawSrc, avatarPreset) : '';
 
   useEffect(() => {
     setImageError(false);
@@ -78,6 +82,7 @@ export const Avatar: React.FC<AvatarProps> = ({
         <img
           src={normalizedSrc}
           alt={name}
+          loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImageError(true)}

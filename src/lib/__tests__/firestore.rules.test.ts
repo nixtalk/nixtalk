@@ -1332,3 +1332,406 @@ describe.skipIf(!hasEmulator)('Firestore Security Rules — User Creation, Activ
     await assertSucceeds(alice.firestore().collection('users/alice/transactions').get());
   });
 });
+
+describe.skipIf(!hasEmulator)('Firestore Security Rules — Diamond Economy, Prestige & Creator Isolation', () => {
+  test('denies client creation or modification of protected economy, prestige, creator, and streak fields on users/{userId}', async () => {
+    const bob = testEnv.authenticatedContext('bob', {
+      email: 'bob@example.com',
+      email_verified: true,
+    });
+
+    await assertFails(
+      bob.firestore().doc('users/bob').set({
+        uid: 'bob',
+        displayName: 'Bob',
+        purchasedDiamondsBalance: 1000,
+      })
+    );
+    await assertFails(
+      bob.firestore().doc('users/bob').set({
+        uid: 'bob',
+        displayName: 'Bob',
+        vipTier: 'diamond_elite',
+      })
+    );
+
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().doc('users/alice').set({
+        uid: 'alice',
+        displayName: 'Alice',
+        purchasedDiamondsBalance: 100,
+        rewardDiamondsBalance: 25,
+        legacyDiamondsBalance: 0,
+        spendableDiamondBalance: 125,
+        diamondsBalance: 125,
+        holderLevel: 0,
+        vipTier: 'none',
+        creatorStatus: 'none',
+        creatorVerified: false,
+        creatorAvailableEarningsCents: 0,
+      });
+    });
+
+    const alice = testEnv.authenticatedContext('alice', { email_verified: true });
+    await assertFails(alice.firestore().doc('users/alice').update({ purchasedDiamondsBalance: 99999 }));
+    await assertFails(alice.firestore().doc('users/alice').update({ rewardDiamondsBalance: 99999 }));
+    await assertFails(alice.firestore().doc('users/alice').update({ legacyDiamondsBalance: 5000 }));
+    await assertFails(alice.firestore().doc('users/alice').update({ spendableDiamondBalance: 99999 }));
+    await assertFails(alice.firestore().doc('users/alice').update({ holderLevel: 6 }));
+    await assertFails(alice.firestore().doc('users/alice').update({ vipTier: 'diamond_elite' }));
+    await assertFails(alice.firestore().doc('users/alice').update({ creatorStatus: 'approved' }));
+    await assertFails(alice.firestore().doc('users/alice').update({ creatorVerified: true }));
+    await assertFails(alice.firestore().doc('users/alice').update({ creatorAvailableEarningsCents: 50000 }));
+    await assertFails(alice.firestore().doc('users/alice').update({ consecutiveStreakDays: 30 }));
+    await assertFails(alice.firestore().doc('users/alice').update({ lifetimeEligibleSpent: 500000 }));
+
+    // Legitimate non-financial profile & prestige display preference update remains allowed
+    await assertSucceeds(
+      alice.firestore().doc('users/alice').update({
+        prestigeSettings: {
+          showHolderBadge: true,
+          showVipBadge: false,
+          showCreatorBadge: true,
+          showVerifiedBadge: true,
+          showPrivateBalanceOnProfile: false,
+        },
+      })
+    );
+  });
+
+  test('blocks all direct client writes to separated financial ledgers, claims, snapshots, orders, applications, withdrawals, and admin docs', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().doc('users/alice').set({ uid: 'alice' });
+      await context.firestore().doc('users/alice/purchasedDiamondLedger/p_1').set({
+        id: 'p_1',
+        uid: 'alice',
+        amount: 100,
+      });
+      await context.firestore().doc('diamondOrders/order_alice_1').set({
+        id: 'order_alice_1',
+        uid: 'alice',
+        status: 'paid',
+      });
+      await context.firestore().doc('withdrawalRequests/wd_alice_1').set({
+        id: 'wd_alice_1',
+        creatorUid: 'alice',
+        status: 'pending_review',
+      });
+    });
+
+    const alice = testEnv.authenticatedContext('alice', { email_verified: true });
+    const bob = testEnv.authenticatedContext('bob', { email_verified: true });
+
+    // Owner read works, cross-user read & all client writes denied on separated ledgers
+    await assertSucceeds(alice.firestore().collection('users/alice/purchasedDiamondLedger').get());
+    await assertFails(bob.firestore().collection('users/alice/purchasedDiamondLedger').get());
+    await assertFails(alice.firestore().doc('users/alice/purchasedDiamondLedger/p_fake').set({ amount: 5000 }));
+    await assertFails(alice.firestore().doc('users/alice/rewardDiamondLedger/r_fake').set({ amount: 5000 }));
+    await assertFails(alice.firestore().doc('users/alice/creatorEarningsLedger/c_fake').set({ creatorShareCents: 50000 }));
+    await assertFails(alice.firestore().doc('users/alice/weeklyClaims/w_1').set({ diamondsEarned: 10 }));
+    await assertFails(alice.firestore().doc('users/alice/monthlyClaims/2026-12').set({ diamondsEarned: 50 }));
+    await assertFails(alice.firestore().doc('users/alice/campaignClaims/followers_50').set({ diamondsEarned: 25 }));
+    await assertFails(alice.firestore().doc('users/alice/verifiedShares/person_bob').set({ targetId: 'bob' }));
+    await assertFails(alice.firestore().doc('users/alice/holderSnapshots/2026-12-10').set({ purchasedDiamondsBalance: 250000 }));
+    await assertFails(alice.firestore().doc('users/alice/giftHistory/g_1').set({ totalDiamondCost: 100 }));
+
+    // Top-level server-authoritative collections
+    await assertSucceeds(alice.firestore().doc('diamondOrders/order_alice_1').get());
+    await assertFails(bob.firestore().doc('diamondOrders/order_alice_1').get());
+    await assertFails(alice.firestore().doc('diamondOrders/order_alice_fake').set({ uid: 'alice', status: 'paid' }));
+
+    await assertSucceeds(alice.firestore().doc('withdrawalRequests/wd_alice_1').get());
+    await assertFails(bob.firestore().doc('withdrawalRequests/wd_alice_1').get());
+    await assertFails(alice.firestore().doc('withdrawalRequests/wd_alice_1').update({ status: 'paid' }));
+
+    await assertFails(alice.firestore().doc('creatorApplications/alice').set({ uid: 'alice', status: 'approved' }));
+    await assertFails(alice.firestore().doc('economyConfigs/current').set({ version: 99 }));
+    await assertFails(alice.firestore().collection('economyAuditLogs').get());
+    await assertFails(alice.firestore().doc('admins/alice').set({ active: true }));
+    await assertFails(alice.firestore().doc('giftIdempotency/fake_key').get());
+  });
+
+  test('enforces private/financial, verifiedLessons, deny-all payoutSecrets/locks/rateLimits, protected fields & giftPayload rules', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().doc('users/alice').set({ uid: 'alice', messagePrivacy: 'everyone' });
+      await context.firestore().doc('users/bob').set({ uid: 'bob', messagePrivacy: 'everyone' });
+      await context.firestore().doc('users/alice/private/financial').set({
+        uid: 'alice',
+        purchasedDiamondsBalance: 500,
+        creatorPendingEarningsCents: 250,
+      });
+      await context.firestore().doc('users/alice/verifiedLessons/lesson_1').set({
+        id: 'lesson_1',
+        userId: 'alice',
+        score: 90,
+      });
+      await context.firestore().doc('payoutSecrets/wd_alice_1').set({
+        withdrawalId: 'wd_alice_1',
+        creatorUid: 'alice',
+        payoutDestinationEncrypted: { ciphertext: 'abc' },
+      });
+      await context.firestore().doc('creatorPayoutSecrets/alice').set({ uid: 'alice', payoutDestinationEncrypted: { ciphertext: 'abc' } });
+      await context.firestore().doc('distributedLocks/lock_1').set({ ownerToken: 'tok' });
+      await context.firestore().doc('rateLimits/bucket_1').set({ count: 1 });
+      await context.firestore().doc('conversations/direct_alice_bob').set({
+        id: 'direct_alice_bob',
+        isGroup: false,
+        participantUids: ['alice', 'bob'],
+      });
+      await context.firestore().doc('rooms/room_live').set({
+        id: 'room_live',
+        title: 'Live Room',
+        language: 'English',
+        level: 'All',
+        hostUserId: 'alice',
+        status: 'active',
+        speakerUids: ['alice'],
+        listenerUids: [],
+      });
+    });
+
+    const alice = testEnv.authenticatedContext('alice', { email_verified: true });
+    const bob = testEnv.authenticatedContext('bob', { email_verified: true });
+    const admin = testEnv.authenticatedContext('admin', {
+      email: 'zaidkhahhsbq7w@gmail.com',
+      email_verified: true,
+    });
+
+    // users/{uid}/private/financial -> owner read-only, non-owner & all client writes denied
+    await assertSucceeds(alice.firestore().doc('users/alice/private/financial').get());
+    await assertFails(bob.firestore().doc('users/alice/private/financial').get());
+    await assertFails(alice.firestore().doc('users/alice/private/financial').update({ purchasedDiamondsBalance: 9999 }));
+    await assertFails(alice.firestore().doc('users/alice/private/other_doc').get());
+
+    // users/{uid}/verifiedLessons -> owner read-only, client write denied
+    await assertSucceeds(alice.firestore().doc('users/alice/verifiedLessons/lesson_1').get());
+    await assertFails(bob.firestore().doc('users/alice/verifiedLessons/lesson_1').get());
+    await assertFails(alice.firestore().doc('users/alice/verifiedLessons/lesson_fake').set({ id: 'lesson_fake', score: 100 }));
+
+    // Server-only deny-all collections (even for owner or admin)
+    await assertFails(alice.firestore().doc('payoutSecrets/wd_alice_1').get());
+    await assertFails(admin.firestore().doc('payoutSecrets/wd_alice_1').get());
+    await assertFails(alice.firestore().doc('creatorPayoutSecrets/alice').get());
+    await assertFails(admin.firestore().doc('creatorPayoutSecrets/alice').get());
+    await assertFails(alice.firestore().doc('distributedLocks/lock_1').get());
+    await assertFails(alice.firestore().doc('rateLimits/bucket_1').get());
+
+    // Newly protected fields cannot be modified on users/{uid}
+    await assertFails(alice.firestore().doc('users/alice').update({ creatorPendingEarningsCents: 999 }));
+    await assertFails(alice.firestore().doc('users/alice').update({ creatorRecoveryDebtCents: 0 }));
+    await assertFails(alice.firestore().doc('users/alice').update({ streakCycleAnchorDay: '2026-01-01' }));
+    await assertFails(alice.firestore().doc('users/alice').update({ accountStanding: 'good' }));
+    await assertFails(alice.firestore().doc('users/alice').update({ refundDebtDiamonds: 0 }));
+    await assertFails(alice.firestore().doc('users/alice').update({ lastGlobalTimeCreditAtMs: 0 }));
+
+    // Forged giftPayload rejected in conversation & room messages, and non-participants cannot create room messages
+    await assertFails(
+      alice.firestore().doc('conversations/direct_alice_bob/messages/m_gift_fake').set({
+        senderId: 'alice',
+        content: 'Fake gift!',
+        giftPayload: { giftId: 'gift_crown', totalDiamondCost: 100 },
+      })
+    );
+    await assertFails(
+      bob.firestore().doc('rooms/room_live/messages/m_nonpart').set({
+        senderId: 'bob',
+        roomId: 'room_live',
+        content: 'Outsider chat',
+      })
+    );
+    await assertFails(
+      alice.firestore().doc('rooms/room_live/messages/m_room_gift_fake').set({
+        senderId: 'alice',
+        roomId: 'room_live',
+        content: 'Fake room gift',
+        giftPayload: { giftId: 'gift_castle' },
+      })
+    );
+    await assertSucceeds(
+      alice.firestore().doc('rooms/room_live/messages/m_room_ok').set({
+        senderId: 'alice',
+        roomId: 'room_live',
+        content: 'Welcome to the room!',
+      })
+    );
+  });
+
+  test('Discover & Chat Redesign: users list admin-only, wallpaper token validation, and room privacy rules', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().doc('users/alice').set({ uid: 'alice', displayName: 'Alice' });
+      await context.firestore().doc('users/bob').set({ uid: 'bob', displayName: 'Bob' });
+      await context.firestore().doc('conversations/direct_alice_bob').set({
+        id: 'direct_alice_bob',
+        isGroup: false,
+        participantUids: ['alice', 'bob'],
+      });
+      await context.firestore().doc('rooms/room_private_alice').set({
+        id: 'room_private_alice',
+        title: 'Private Studio',
+        language: 'English',
+        level: 'All',
+        visibility: 'private',
+        hostUserId: 'alice',
+        status: 'active',
+        speakerUids: ['alice'],
+        listenerUids: [],
+      });
+    });
+
+    const alice = testEnv.authenticatedContext('alice', { email_verified: true });
+    const bob = testEnv.authenticatedContext('bob', { email_verified: true });
+    const admin = testEnv.authenticatedContext('admin', {
+      email: 'zaidkhahhsbq7w@gmail.com',
+      email_verified: true,
+    });
+
+    // /users collection listing denied for regular users, permitted for admin
+    await assertFails(alice.firestore().collection('users').get());
+    await assertSucceeds(admin.firestore().collection('users').get());
+    await assertSucceeds(alice.firestore().doc('users/bob').get());
+
+    // Curated chatWallpaperDefault & dim validation on users/{uid} (including auto_context & doodle_*)
+    await assertSucceeds(
+      alice.firestore().doc('users/alice').update({
+        chatWallpaperDefault: 'auto_context',
+        chatWallpaperDim: 20,
+      })
+    );
+    await assertSucceeds(
+      alice.firestore().doc('users/alice').update({
+        chatWallpaperDefault: 'doodle_language',
+      })
+    );
+    await assertSucceeds(
+      alice.firestore().doc('users/alice').update({
+        chatWallpaperDefault: 'pattern_calligraphy',
+        chatWallpaperDim: 20,
+      })
+    );
+    await assertFails(
+      alice.firestore().doc('users/alice').update({
+        chatWallpaperDefault: 'https://evil.com/bg.png',
+      })
+    );
+    await assertFails(
+      alice.firestore().doc('users/alice').update({
+        chatWallpaperDim: 90,
+      })
+    );
+
+    // Conversation per-user wallpaperBy isolation, doodle tokens & XSS rejection
+    await assertSucceeds(
+      alice.firestore().doc('conversations/direct_alice_bob').update({
+        'wallpaperBy.alice': 'doodle_travel',
+      })
+    );
+    await assertSucceeds(
+      alice.firestore().doc('conversations/direct_alice_bob').update({
+        'wallpaperBy.alice': 'pattern_atlas',
+      })
+    );
+    await assertFails(
+      alice.firestore().doc('conversations/direct_alice_bob').update({
+        'wallpaperBy.bob': 'pattern_atlas',
+      })
+    );
+    await assertFails(
+      alice.firestore().doc('conversations/direct_alice_bob').update({
+        'wallpaperBy.alice': 'javascript:alert(1)',
+      })
+    );
+
+    // PublicProfiles PII-free Discover index security & private doc denial
+    await assertSucceeds(
+      alice.firestore().doc('publicProfiles/alice').set({
+        uid: 'alice',
+        displayName: 'Alice',
+        nativeLanguages: ['English'],
+        learningLanguages: ['Spanish'],
+        interests: ['Language Practice'],
+        profileVisibility: 'public',
+      })
+    );
+    // Rejects PII email or financial balance fields in publicProfiles
+    await assertFails(
+      alice.firestore().doc('publicProfiles/alice').set({
+        uid: 'alice',
+        displayName: 'Alice',
+        email: 'alice@secret.com',
+        profileVisibility: 'public',
+      })
+    );
+    await assertFails(
+      alice.firestore().doc('publicProfiles/alice').set({
+        uid: 'alice',
+        displayName: 'Alice',
+        diamondsBalance: 500,
+        profileVisibility: 'public',
+      })
+    );
+    // Cross-user write rejected
+    await assertFails(
+      bob.firestore().doc('publicProfiles/alice').set({
+        uid: 'alice',
+        displayName: 'Hacked',
+        profileVisibility: 'public',
+      })
+    );
+    // Rejects writing profileVisibility='private' or deleted flags into publicProfiles
+    await assertFails(
+      alice.firestore().doc('publicProfiles/alice').set({
+        uid: 'alice',
+        displayName: 'Alice',
+        profileVisibility: 'private',
+      })
+    );
+    await assertFails(
+      alice.firestore().doc('publicProfiles/alice').update({
+        accountDeleted: true,
+      })
+    );
+    // Private profile read denied to non-owner if ever present
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().doc('publicProfiles/charlie_priv').set({
+        uid: 'charlie_priv',
+        displayName: 'Charlie Private',
+        profileVisibility: 'private',
+      });
+    });
+    await assertFails(alice.firestore().doc('publicProfiles/charlie_priv').get());
+    await assertSucceeds(alice.firestore().doc('publicProfiles/alice').get());
+    // Owner can delete their own public profile doc; others cannot
+    await assertFails(bob.firestore().doc('publicProfiles/alice').delete());
+    await assertSucceeds(alice.firestore().doc('publicProfiles/alice').delete());
+
+    // Private room & call_*/dating room creation isolation
+    await assertSucceeds(alice.firestore().doc('rooms/room_private_alice').get());
+    await assertFails(bob.firestore().doc('rooms/room_private_alice').get());
+    await assertFails(
+      alice.firestore().doc('rooms/call_spoofed').set({
+        id: 'call_spoofed',
+        title: 'Call Spoof',
+        language: 'English',
+        level: 'All',
+        hostUserId: 'alice',
+        status: 'active',
+        visibility: 'public',
+      })
+    );
+    await assertFails(
+      alice.firestore().doc('rooms/room_dating_spoof').set({
+        id: 'room_dating_spoof',
+        title: 'Dating Room',
+        category: 'dating_romance',
+        language: 'English',
+        level: 'All',
+        hostUserId: 'alice',
+        status: 'active',
+        visibility: 'public',
+      })
+    );
+  });
+});
+
+
+

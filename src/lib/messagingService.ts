@@ -13,6 +13,7 @@ import {
   where,
   orderBy,
   limit,
+  startAfter,
   onSnapshot,
   serverTimestamp,
   increment,
@@ -37,6 +38,7 @@ import {
 } from '../types';
 import { getPairId, getPairRelationshipState } from './invitationService';
 import { createAppNotification } from './notificationService';
+import { isSafeWallpaperValue } from '../data/chatWallpapers';
 
 export interface FirestoreMessage {
   id: string;
@@ -71,7 +73,19 @@ export interface FirestoreMessage {
   starredBy?: string[];
   isDeleted?: boolean;
   deletedBy?: string;
-  messageType?: 'user' | 'system';
+  messageType?: 'user' | 'system' | 'gift';
+  giftPayload?: {
+    giftId: string;
+    giftName: string;
+    giftIcon: string;
+    quantity: number;
+    totalDiamondCost: number;
+    recipientUid: string;
+    recipientName: string;
+    senderUid?: string;
+    senderName?: string;
+    giftTransactionId?: string;
+  };
   systemEvent?: {
     kind: 'disappearing_messages';
     enabled: boolean;
@@ -104,6 +118,7 @@ export interface FirestoreConversation {
   name: string;
   photoURL?: string;
   topic?: string;
+  category?: string;
   description?: string;
   targetLanguage?: string;
   languageFlag?: string;
@@ -1614,12 +1629,15 @@ export async function markConversationAsRead(
  */
 export function subscribeToUserConversations(
   userId: string,
-  onUpdate: (conversations: FirestoreConversation[]) => void,
-  onError: (err: any) => void
+  onUpdate: (conversations: FirestoreConversation[], meta?: { rawCount: number; lastDoc: any }) => void,
+  onError: (err: any) => void,
+  limitCount: number = 60
 ) {
+  const safeLimit = Math.max(20, Math.min(500, Math.floor(limitCount)));
   const q = query(
     collection(db, 'conversations'),
-    where('participantUids', 'array-contains', userId)
+    where('participantUids', 'array-contains', userId),
+    limit(safeLimit)
   );
 
   return onSnapshot(
@@ -1634,12 +1652,44 @@ export function subscribeToUserConversations(
         const timeB = b.updatedAt?.toMillis ? b.updatedAt.toMillis() : b.updatedAt?.seconds ? b.updatedAt.seconds * 1000 : 0;
         return timeB - timeA;
       });
-      onUpdate(convs);
+      const lastDoc = snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null;
+      onUpdate(convs, { rawCount: snapshot.docs.length, lastDoc });
     },
     error => {
       onError(error);
     }
   );
+}
+
+/**
+ * Paginated one-time fetch for conversations when a user has more than the default real-time window.
+ */
+export async function fetchUserConversationsPage(
+  userId: string,
+  limitCount: number = 60,
+  startAfterDoc?: any
+): Promise<{ conversations: FirestoreConversation[]; lastDoc: any; hasMore: boolean }> {
+  if (!userId) return { conversations: [], lastDoc: null, hasMore: false };
+  const safeLimit = Math.max(20, Math.min(200, Math.floor(limitCount)));
+  const baseCol = collection(db, 'conversations');
+  const q = startAfterDoc
+    ? query(baseCol, where('participantUids', 'array-contains', userId), startAfter(startAfterDoc), limit(safeLimit))
+    : query(baseCol, where('participantUids', 'array-contains', userId), limit(safeLimit));
+  const snapshot = await getDocs(q);
+  const conversations: FirestoreConversation[] = snapshot.docs.map(d => {
+    const data = d.data() as FirestoreConversation;
+    return normalizeConversationRetentionState({ ...data, id: data.id || d.id });
+  });
+  conversations.sort((a, b) => {
+    const timeA = a.updatedAt?.toMillis ? a.updatedAt.toMillis() : a.updatedAt?.seconds ? a.updatedAt.seconds * 1000 : 0;
+    const timeB = b.updatedAt?.toMillis ? b.updatedAt.toMillis() : b.updatedAt?.seconds ? b.updatedAt.seconds * 1000 : 0;
+    return timeB - timeA;
+  });
+  return {
+    conversations,
+    lastDoc: snapshot.docs.length > 0 ? snapshot.docs[snapshot.docs.length - 1] : null,
+    hasMore: snapshot.size >= safeLimit,
+  };
 }
 
 /**
@@ -1677,7 +1727,8 @@ export function subscribeToMessages(
 }
 
 /**
- * Fetch all registered users from Firestore for Discovery and New Chat
+ * Fetch discoverable users from server-authoritative /api/discover/people endpoint
+ * (enforcing blocks, profileVisibility, fieldVisibility, and PII stripping).
  */
 export async function fetchRegisteredUsers(excludeUid?: string): Promise<{
   uid: string;
@@ -1701,40 +1752,27 @@ export async function fetchRegisteredUsers(excludeUid?: string): Promise<{
   hoursSpoken?: number;
   streakDays?: number;
   totalActiveTimeMillis?: number;
+  isOnline?: boolean;
+  isFollowing?: boolean;
+  isFollower?: boolean;
+  isMutual?: boolean;
 }[]> {
-  const usersRef = collection(db, 'users');
   try {
-    const snap = await getDocs(query(usersRef, limit(50)));
-    return snap.docs
-      .map(dSnap => {
-        const d = dSnap.data();
-        return {
-          uid: d.uid || dSnap.id,
-          displayName: d.displayName || 'Language Learner',
-          photoURL: d.photoURL || '',
-          bio: d.bio || '',
-          nativeLanguages: d.nativeLanguages || ['English'],
-          learningLanguages: d.learningLanguages || ['Spanish'],
-          proficiencyLevels: d.proficiencyLevels || {},
-          interests: d.interests || ['Travel', 'Culture'],
-          messagePrivacy: normalizeMessagePrivacyPolicy(d.messagePrivacy),
-          profileVisibility: (d.profileVisibility || 'public') as 'public' | 'partners' | 'private',
-          fieldVisibility: d.fieldVisibility || undefined,
-          showOnlineStatus: d.showOnlineStatus !== false,
-          countryCode: d.countryCode || 'PK',
-          countryFlag: d.countryFlag || '🇵🇰',
-          countryName: d.countryName || '',
-          gender: d.gender || null,
-          followersCount: typeof d.followersCount === 'number' ? d.followersCount : 0,
-          followingCount: typeof d.followingCount === 'number' ? d.followingCount : 0,
-          hoursSpoken: typeof d.hoursSpoken === 'number' ? d.hoursSpoken : 0,
-          streakDays: typeof d.streakDays === 'number' ? d.streakDays : 0,
-          totalActiveTimeMillis: typeof d.totalActiveTimeMillis === 'number' ? d.totalActiveTimeMillis : 0,
-        };
-      })
-      .filter(u => u.uid !== excludeUid);
+    const idToken = await auth.currentUser?.getIdToken();
+    if (!idToken) return [];
+    const res = await fetch('/api/discover/people?limit=40', {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return [];
+    const payload = await res.json();
+    const items = Array.isArray(payload?.items) ? payload.items : [];
+    return items.filter((u: any) => !excludeUid || u.uid !== excludeUid);
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, 'users');
+    console.warn('[Discover]: Could not load discoverable users:', err);
+    return [];
   }
 }
 
@@ -2328,17 +2366,20 @@ export async function updateRetentionPolicy(
 }
 
 /**
- * Set custom chat wallpaper
+ * Set curated chat wallpaper token (rejects external URLs or CSS/HTML injection)
  */
 export async function updateChatWallpaper(
   conversationId: string,
   userId: string,
-  wallpaperUrl: string
+  wallpaperToken: string
 ): Promise<void> {
+  if (!isSafeWallpaperValue(wallpaperToken)) {
+    throw new Error('Only built-in NixTalk wallpapers are permitted.');
+  }
   const convRef = doc(db, 'conversations', conversationId);
   try {
     await updateDoc(convRef, {
-      [`wallpaperBy.${userId}`]: wallpaperUrl,
+      [`wallpaperBy.${userId}`]: wallpaperToken.trim(),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -2429,48 +2470,26 @@ export interface DiscoverableGroupCandidate {
 }
 
 /**
- * Fetches candidate members for Step 2 of Group Creation, strictly excluding private profiles
- * and attaching relationship/discovery flags so no private profile leaks into unrestricted search.
+ * Fetches candidate members for Step 2 of Group Creation via server-authoritative
+ * /api/discover/group-candidates, excluding private/blocked profiles.
  */
 export async function fetchDiscoverableGroupCandidates(
   currentUid: string
 ): Promise<DiscoverableGroupCandidate[]> {
   if (!currentUid) return [];
   try {
-    const [usersSnap, followingSnap, followersSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(50))),
-      getDocs(query(collection(db, 'users', currentUid, 'following'), limit(100))).catch(() => null),
-      getDocs(query(collection(db, 'users', currentUid, 'followers'), limit(100))).catch(() => null),
-    ]);
-
-    const followingSet = new Set(followingSnap ? followingSnap.docs.map(d => d.id) : []);
-    const followerSet = new Set(followersSnap ? followersSnap.docs.map(d => d.id) : []);
-
-    return usersSnap.docs
-      .map(dSnap => {
-        const d = dSnap.data();
-        const uid = d.uid || dSnap.id;
-        const gd: GroupDiscoverySettings = {
-          ...DEFAULT_GROUP_DISCOVERY_SETTINGS,
-          ...(d.groupDiscovery || {}),
-        };
-        const isFollowing = followingSet.has(uid);
-        const isFollower = followerSet.has(uid);
-        return {
-          uid,
-          displayName: d.displayName || 'Language Learner',
-          username: d.username || (d.displayName || 'learner').toLowerCase().replace(/[^a-z0-9]/g, '_'),
-          photoURL: d.photoURL || '',
-          nativeLanguages: d.nativeLanguages || ['English'],
-          learningLanguages: d.learningLanguages || ['Spanish'],
-          profileVisibility: (d.profileVisibility || 'public') as 'public' | 'partners' | 'private',
-          groupDiscovery: gd,
-          isFollowing,
-          isFollower,
-          isMutual: isFollowing && isFollower,
-        };
-      })
-      .filter(u => u.uid !== currentUid && u.profileVisibility !== 'private');
+    const idToken = await auth.currentUser?.getIdToken();
+    if (!idToken) return [];
+    const res = await fetch('/api/discover/group-candidates', {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return [];
+    const payload = await res.json();
+    const items = Array.isArray(payload?.items) ? payload.items : [];
+    return items.filter((u: any) => u.uid !== currentUid && u.profileVisibility !== 'private');
   } catch (err) {
     console.warn('[Group Discovery]: Could not load candidates:', err);
     return [];
@@ -2490,6 +2509,7 @@ export interface CreateAdvancedGroupParams {
   currentUser: { uid: string; displayName: string; photoURL?: string; email?: string };
   name: string;
   topic?: string;
+  category?: string;
   description?: string;
   targetLanguage?: string;
   languageFlag?: string;
@@ -2513,6 +2533,7 @@ export async function createGroupConversationAdvanced(
     currentUser,
     name,
     topic,
+    category,
     description,
     targetLanguage,
     languageFlag,
@@ -2583,6 +2604,7 @@ export async function createGroupConversationAdvanced(
     isGroup: true,
     name: name.trim(),
     topic: topic?.trim() || 'Language Practice Group',
+    ...(category?.trim() ? { category: category.trim() } : {}),
     description: description?.trim() || '',
     targetLanguage: targetLanguage || 'Multi-Language',
     languageFlag: languageFlag || '🌐',

@@ -13,6 +13,7 @@ import {
   addDoc,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { uploadMediaSigned, type UploadResult } from './storageService';
 import { UserProfile } from '../types';
 
 export interface UserStory {
@@ -22,17 +23,37 @@ export interface UserStory {
   authorAvatar: string;
   content: string;
   mediaUrl?: string;
-  mediaType?: 'image' | 'text';
+  mediaPublicId?: string;
+  mediaResourceType?: string;
+  mediaType?: 'image' | 'video' | 'text';
   backgroundColor?: string;
   createdAt?: any;
   expiresAt?: any;
+}
+
+/**
+ * Uploads an authenticated, UID-scoped Story image or video to Cloudinary (`nixtalk_stories/{uid}`).
+ * Preserves existing URL-only story support and never uses unsigned presets.
+ */
+export async function uploadStoryMedia(
+  file: File,
+  authorUid: string,
+  onProgress?: (percent: number) => void
+): Promise<UploadResult> {
+  if (!file) throw new Error('Please choose an image or video file for your story.');
+  const mime = (file.type || '').toLowerCase().trim();
+  if (!mime.startsWith('image/') && !mime.startsWith('video/')) {
+    throw new Error('Stories only support image or video files.');
+  }
+  return uploadMediaSigned(file, 'nixtalk_stories', onProgress, undefined, authorUid);
 }
 
 export async function publishStory(
   author: UserProfile,
   content: string,
   mediaUrl?: string,
-  backgroundColor: string = '#7958F5'
+  backgroundColor: string = '#7958F5',
+  mediaMeta?: { publicId?: string; resourceType?: string }
 ): Promise<string> {
   const storiesCol = collection(db, 'stories');
 
@@ -41,13 +62,20 @@ export async function publishStory(
   const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
   try {
+    const inferredType: 'image' | 'video' | 'text' = mediaUrl
+      ? mediaMeta?.resourceType === 'video'
+        ? 'video'
+        : 'image'
+      : 'text';
     const docRef = await addDoc(storiesCol, {
       authorUid: author.uid,
       authorName: author.displayName || 'User',
       authorAvatar: author.photoURL || author.avatar || '',
       content: content.trim(),
       mediaUrl: mediaUrl || '',
-      mediaType: mediaUrl ? 'image' : 'text',
+      ...(mediaMeta?.publicId ? { mediaPublicId: mediaMeta.publicId } : {}),
+      ...(mediaMeta?.resourceType ? { mediaResourceType: mediaMeta.resourceType } : {}),
+      mediaType: inferredType,
       backgroundColor,
       createdAt: serverTimestamp(),
       expiresAt: Timestamp.fromDate(expiresAt),
@@ -91,6 +119,8 @@ export function subscribeUserActiveStories(
           authorAvatar: data.authorAvatar,
           content: data.content,
           mediaUrl: data.mediaUrl,
+          ...(data.mediaPublicId ? { mediaPublicId: data.mediaPublicId } : {}),
+          ...(data.mediaResourceType ? { mediaResourceType: data.mediaResourceType } : {}),
           mediaType: data.mediaType,
           backgroundColor: data.backgroundColor,
           createdAt: data.createdAt,

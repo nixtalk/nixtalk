@@ -26,6 +26,7 @@ import {
   Ban,
   FileText,
   HelpCircle,
+  Gem,
 } from 'lucide-react';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -38,7 +39,12 @@ import {
   ProfileFieldVisibilityLevel,
   ProfileFieldVisibilitySettings,
 } from '../../types';
-import { DEFAULT_FIELD_VISIBILITY, normalizeFieldVisibility } from '../../lib/userService';
+import {
+  DEFAULT_FIELD_VISIBILITY,
+  normalizeFieldVisibility,
+  cleanupUserDiscoveryOnAccountDeletion,
+  syncOwnPublicProfile,
+} from '../../lib/userService';
 import {
   getLanguageCode,
   getSupportedLanguageOptions,
@@ -52,6 +58,13 @@ import { useAuth } from '../../context/AuthContext';
 import { Button } from '../common/Button';
 import { Modal } from '../common/Modal';
 import { MicrophoneTestModal } from '../common/MicrophoneTestModal';
+import { EconomyHubModal } from '../economy/EconomyHubModal';
+import { ChatWallpaperPickerModal } from '../chat/ChatWallpaperPickerModal';
+import {
+  resolveWallpaperPreset,
+  clampWallpaperDim,
+  CHAT_WALLPAPERS,
+} from '../../data/chatWallpapers';
 import {
   MIN_PASSWORD_LENGTH,
   RESET_RESEND_COOLDOWN_SEC,
@@ -93,7 +106,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onMobileShellStateChange,
 }) => {
   const { theme, setTheme } = useTheme();
-  const { user, isEmailVerified, hasPasswordProvider, sendPasswordReset, changePassword } = useAuth();
+  const { user, isEmailVerified, hasPasswordProvider, sendPasswordReset, changePassword, refreshUserProfile } = useAuth();
 
   const [activeCategory, setActiveCategory] = useState<SettingCategory>('account');
   const [searchQuery, setSearchQuery] = useState('');
@@ -346,6 +359,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [reportText, setReportText] = useState('');
   const [isSubmittingReport, setIsSubmittingReport] = useState(false);
   const [policyModalOpen, setPolicyModalOpen] = useState<'privacy' | 'terms' | null>(null);
+  const [economyModalOpen, setEconomyModalOpen] = useState(false);
+  const [defaultWallpaperModalOpen, setDefaultWallpaperModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -659,6 +674,25 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </button>
               );
             })}
+
+            <button
+              type="button"
+              onClick={() => setEconomyModalOpen(true)}
+              className="w-full min-h-[56px] flex items-center justify-between gap-3 px-3 py-3 md:rounded-xl text-left transition-colors cursor-pointer text-[#25213D] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#221B54]"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                  <Gem className="w-[18px] h-[18px]" />
+                </div>
+                <span className="text-sm font-semibold truncate">Diamonds &amp; Creator</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-xs text-amber-600 dark:text-amber-400 font-semibold tabular-nums">
+                  {(currentUser.spendableDiamondBalance ?? currentUser.diamondsBalance ?? 0).toLocaleString()} 💎
+                </span>
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              </div>
+            </button>
           </div>
 
           {/* Sign Out pinned cleanly at bottom of main Settings screen */}
@@ -1677,6 +1711,40 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       className="w-5 h-5 accent-[#7655F6] cursor-pointer shrink-0"
                     />
                   </label>
+
+                  <div className="p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold text-[#25213D] dark:text-white">
+                        Default Chat Wallpaper
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {(() => {
+                          const raw = String(currentUser.chatWallpaperDefault || '').trim();
+                          const dim = clampWallpaperDim(currentUser.chatWallpaperDim);
+                          if (!raw || raw === 'auto_context') {
+                            return dim > 0
+                              ? `Auto (Space-Aware Doodles) · ${dim}% dim`
+                              : 'Auto (Space-Aware Doodles)';
+                          }
+                          const p =
+                            resolveWallpaperPreset(raw) ||
+                            CHAT_WALLPAPERS[0];
+                          return dim > 0 && p.kind !== 'default'
+                            ? `${p.name} · ${dim}% dim`
+                            : p.name;
+                        })()}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setDefaultWallpaperModalOpen(true)}
+                      className="min-h-[44px] sm:min-h-[36px] shrink-0"
+                    >
+                      Customize
+                    </Button>
+                  </div>
                 </section>
 
                 <section className="rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] divide-y divide-slate-100 dark:divide-[#2B2363]">
@@ -2037,12 +2105,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             variant="danger"
             size="sm"
             onClick={async () => {
+              if (!user) {
+                onSignOut();
+                return;
+              }
               try {
-                if (user) {
-                  await user.delete();
-                }
+                await cleanupUserDiscoveryOnAccountDeletion(user.uid);
+                await user.delete();
                 onSignOut();
               } catch (err: any) {
+                await handleSavePreference({
+                  accountDeleted: false,
+                  profileVisibility: currentUser.profileVisibility || 'public',
+                } as any);
+                await syncOwnPublicProfile(user.uid, currentUser);
                 showToast(parseFirebaseAuthError(err, 'change_password'));
                 setDeleteModalOpen(false);
               }
@@ -2052,6 +2128,27 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </Button>
         </div>
       </Modal>
+
+      <EconomyHubModal
+        isOpen={economyModalOpen}
+        onClose={() => setEconomyModalOpen(false)}
+        initialTab="wallet"
+        onProfileRefreshRequested={() => void refreshUserProfile()}
+      />
+
+      <ChatWallpaperPickerModal
+        isOpen={defaultWallpaperModalOpen}
+        onClose={() => setDefaultWallpaperModalOpen(false)}
+        mode="global_default"
+        currentWallpaperValue={currentUser.chatWallpaperDefault || 'auto_context'}
+        currentDimPercent={clampWallpaperDim(currentUser.chatWallpaperDim)}
+        onSelectWallpaper={async presetId => {
+          await handleSavePreference({ chatWallpaperDefault: presetId || 'auto_context' });
+        }}
+        onUpdateDimPercent={async dimPercent => {
+          await handleSavePreference({ chatWallpaperDim: clampWallpaperDim(dimPercent) });
+        }}
+      />
     </div>
   );
 };

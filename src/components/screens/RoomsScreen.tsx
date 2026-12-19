@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db, auth } from '../../lib/firebase';
 import {
@@ -33,6 +33,7 @@ import {
   Share2,
   RotateCcw,
   SlidersHorizontal,
+  Gift,
 } from 'lucide-react';
 import { VoiceRoom, RoomParticipant, UserProfile, MessageTranslationUiEntry } from '../../types';
 import { LANGUAGES } from '../../data/languages';
@@ -42,6 +43,8 @@ import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { ShareRoomModal } from '../common/ShareRoomModal';
 import { VoiceRoomChatMessageCard } from '../voice/VoiceRoomChatMessageCard';
+import { RoomDetailsModal } from '../discover/RoomDetailsModal';
+import { followUser, unfollowUser } from '../../lib/followService';
 import {
   translateText,
   getCachedTranslation,
@@ -55,6 +58,9 @@ import {
   subscribeToScheduledVoiceRooms,
   toggleRoomInterest,
   startScheduledRoom,
+  rescheduleScheduledRoom,
+  cancelScheduledRoom,
+  formatScheduledRoomTimes,
   subscribeToVoiceRoom,
   joinVoiceRoom,
   leaveVoiceRoom,
@@ -77,6 +83,7 @@ import {
   endVoiceRoom,
   sendRoomChatMessage,
   subscribeToRoomChatMessages,
+  fetchOlderRoomChatMessages,
   convertFirestoreRoomToUIRoom,
   requestToSpeak,
   acceptSpeakerRequest,
@@ -84,6 +91,7 @@ import {
   startRoomHeartbeat,
   sendRoomBeaconLeave,
   getPendingSpeakerRequests,
+  isRoomVisibleInPublicDiscovery,
   FirestoreVoiceRoom,
   RoomMessageItem,
 } from '../../lib/voiceRoomService';
@@ -92,6 +100,8 @@ import { LiveKitAudioClient, LiveKitConnectionStatus } from '../../lib/livekitSe
 import { ReportModal } from '../voice/ReportModal';
 import { LanguageGuidanceDrawer } from '../voice/LanguageGuidanceDrawer';
 import { ROOM_CATEGORIES, getCategoryByName } from '../../data/roomCategories';
+import { matchesCategoryFilter } from '../../data/categories';
+import { fetchDiscoverRooms } from '../../lib/discoverService';
 import { ParticipantProfileModal } from '../common/ParticipantProfileModal';
 import { startActiveSession, stopActiveSession } from '../../lib/activeSessionService';
 import { getCountryFlag } from '../../data/countries';
@@ -103,12 +113,19 @@ import {
   resolveLiveAvatarUrl,
   resolveLiveDisplayName,
 } from '../../hooks/useUserPresence';
+import { GiftPickerModal } from '../economy/GiftPickerModal';
+import { EconomyHubModal } from '../economy/EconomyHubModal';
+import { useAuth } from '../../context/AuthContext';
 
 interface RoomsScreenProps {
   rooms?: VoiceRoom[];
   currentUser: UserProfile;
   selectedRoomId?: string | null;
   onClearSelectedRoom?: () => void;
+  initialCategoryFilter?: string | null;
+  onClearCategoryFilter?: () => void;
+  openCreateModalSignal?: number;
+  onActiveRoomsCountChange?: (count: number) => void;
   onCreateRoom?: (roomData: {
     title: string;
     topic: string;
@@ -125,11 +142,18 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
   currentUser,
   selectedRoomId,
   onClearSelectedRoom,
+  initialCategoryFilter,
+  onClearCategoryFilter,
+  openCreateModalSignal,
+  onActiveRoomsCountChange,
   onStartChatWithUser,
   onActiveRoomChange,
 }) => {
+  const { refreshUserProfile } = useAuth();
+  const isAuthenticatedUser = Boolean(currentUser?.uid && currentUser.uid !== 'user_current');
   // Remote Firestore active rooms
   const [activeVoiceRooms, setActiveVoiceRooms] = useState<FirestoreVoiceRoom[]>([]);
+  const [discoverApiRooms, setDiscoverApiRooms] = useState<FirestoreVoiceRoom[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(true);
 
   // Filters
@@ -162,6 +186,9 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
   const [showGuidance, setShowGuidance] = useState(false);
   const [roomChatInput, setRoomChatInput] = useState('');
   const [roomMessages, setRoomMessages] = useState<RoomMessageItem[]>([]);
+  const [hasMoreOlderRoomMessages, setHasMoreOlderRoomMessages] = useState(false);
+  const [loadingOlderRoomMessages, setLoadingOlderRoomMessages] = useState(false);
+  const olderRoomMessagesRef = useRef<RoomMessageItem[]>([]);
   const [openRoomMsgMenuId, setOpenRoomMsgMenuId] = useState<string | null>(null);
   const [roomTranslationsById, setRoomTranslationsById] = useState<
     Record<string, MessageTranslationUiEntry>
@@ -208,19 +235,22 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
   // Participant Social Profile Modal
   const [selectedParticipantUid, setSelectedParticipantUid] = useState<string | null>(null);
   const [selectedParticipantRole, setSelectedParticipantRole] = useState<'Host' | 'Co-Host' | 'Moderator' | 'Speaker' | 'Listener'>('Listener');
+  const [isRoomGiftModalOpen, setIsRoomGiftModalOpen] = useState(false);
+  const [isRoomWalletOpen, setIsRoomWalletOpen] = useState(false);
 
   // Create Room Modal State
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [createMode, setCreateMode] = useState<'instant' | 'scheduled'>('instant');
   const [scheduledDateTime, setScheduledDateTime] = useState<string>('');
   const [scheduledRooms, setScheduledRooms] = useState<FirestoreVoiceRoom[]>([]);
+  const [selectedScheduledRoomDetails, setSelectedScheduledRoomDetails] = useState<FirestoreVoiceRoom | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newTopic, setNewTopic] = useState('');
   const [newLang, setNewLang] = useState('Spanish');
   const [newCategory, setNewCategory] = useState<string>('Language Practice');
+  const [newVisibility, setNewVisibility] = useState<'public' | 'followers_only' | 'private'>('public');
   const [selectedInterestTags, setSelectedInterestTags] = useState<string[]>(['Vocabulary', 'Pronunciation']);
   const [customTagInput, setCustomTagInput] = useState('');
-  const [isAdultConfirmed, setIsAdultConfirmed] = useState<boolean>(false);
   const [newLevel, setNewLevel] = useState<VoiceRoom['level']>('All Levels');
   const [newMaxParticipants, setNewMaxParticipants] = useState(25);
   const [createSubmitting, setCreateSubmitting] = useState(false);
@@ -231,9 +261,6 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
     setNewCategory(categoryName);
     const catDef = getCategoryByName(categoryName);
     setSelectedInterestTags(catDef.defaultInterestTags.slice(0, 3));
-    if (!catDef.isAdultOnly) {
-      setIsAdultConfirmed(false);
-    }
   };
 
   const currentCategoryDef = getCategoryByName(newCategory);
@@ -269,16 +296,43 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
 
   const languageFilters = ['All', 'Spanish', 'Japanese', 'English', 'French', 'German'];
 
-  // 1. Subscribe to active & scheduled rooms in Firestore
+  // Apply category filter handed off from Discover screen
   useEffect(() => {
+    if (initialCategoryFilter) {
+      setSelectedCategoryFilter(initialCategoryFilter);
+      onClearCategoryFilter?.();
+    }
+  }, [initialCategoryFilter, onClearCategoryFilter]);
+
+  // Open Create/Schedule Room modal when triggered from Discover
+  useEffect(() => {
+    if (openCreateModalSignal && openCreateModalSignal > 0) {
+      setIsCreateModalOpen(true);
+    }
+  }, [openCreateModalSignal]);
+
+  // 1. Subscribe to active & scheduled rooms in Firestore + merge server-authorized rooms (authenticated users only)
+  useEffect(() => {
+    if (!isAuthenticatedUser || !currentUser?.uid) {
+      setActiveVoiceRooms([]);
+      setDiscoverApiRooms([]);
+      setScheduledRooms([]);
+      setLoadingRooms(false);
+      return;
+    }
+
     setLoadingRooms(true);
+    setActiveVoiceRooms([]);
+    setDiscoverApiRooms([]);
+    setScheduledRooms([]);
+
     const unsubscribeActive = subscribeToActiveVoiceRooms(
       rooms => {
         setActiveVoiceRooms(rooms);
         setLoadingRooms(false);
       },
       err => {
-        console.warn('Firestore voice rooms listener error (using fallback):', err);
+        console.warn('Firestore voice rooms listener notice:', err);
         setLoadingRooms(false);
       }
     );
@@ -289,11 +343,28 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
       }
     );
 
+    let active = true;
+    fetchDiscoverRooms({ includeScheduled: true })
+      .then(res => {
+        if (!active) return;
+        setDiscoverApiRooms((res.activeRooms || []) as FirestoreVoiceRoom[]);
+        if (Array.isArray(res.scheduledRooms) && res.scheduledRooms.length > 0) {
+          setScheduledRooms(prev => {
+            const map = new Map<string, FirestoreVoiceRoom>();
+            for (const r of prev) map.set(r.id, r);
+            for (const r of res.scheduledRooms) map.set(r.id, r as FirestoreVoiceRoom);
+            return Array.from(map.values());
+          });
+        }
+      })
+      .catch(() => {});
+
     return () => {
+      active = false;
       unsubscribeActive();
       unsubscribeScheduled();
     };
-  }, []);
+  }, [isAuthenticatedUser, currentUser?.uid]);
 
   // Auto-join room when passed selectedRoomId from Discover screen
   useEffect(() => {
@@ -305,16 +376,22 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
     }
   }, [selectedRoomId]);
 
-  // 2. Subscribe to active room details when inside a room
+  // 2. Subscribe to active room details when inside a room (authenticated users only)
   useEffect(() => {
-    if (!activeRoomId) {
+    if (!activeRoomId || !isAuthenticatedUser || !currentUser?.uid) {
       setCurrentRoomState(null);
+      olderRoomMessagesRef.current = [];
+      setRoomMessages([]);
+      setHasMoreOlderRoomMessages(false);
+      setLoadingOlderRoomMessages(false);
       return;
     }
 
-    if (currentUser?.uid) {
-      startActiveSession(currentUser.uid, 'voice_room');
-    }
+    olderRoomMessagesRef.current = [];
+    setHasMoreOlderRoomMessages(false);
+    setLoadingOlderRoomMessages(false);
+
+    startActiveSession(currentUser.uid, 'voice_room');
 
     const unsubRoom = subscribeToVoiceRoom(activeRoomId, room => {
       if (!room || room.status === 'ended' || room.status === 'closed' || room.status === 'closing') {
@@ -347,11 +424,19 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
     });
 
     const unsubMessages = subscribeToRoomChatMessages(activeRoomId, msgs => {
-      setRoomMessages(msgs);
-      setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }, 50);
-    });
+      const isReadingHistory = olderRoomMessagesRef.current.length > 0;
+      if (!isReadingHistory) {
+        setHasMoreOlderRoomMessages(msgs.length >= 100);
+        setRoomMessages(msgs);
+        setTimeout(() => {
+          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        }, 50);
+      } else {
+        const liveIds = new Set(msgs.map(m => m.id));
+        const uniqueOlder = olderRoomMessagesRef.current.filter(m => !liveIds.has(m.id));
+        setRoomMessages([...uniqueOlder, ...msgs]);
+      }
+    }, 100);
 
     return () => {
       if (currentUser?.uid) {
@@ -360,7 +445,43 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
       unsubRoom();
       unsubMessages();
     };
-  }, [activeRoomId]);
+  }, [activeRoomId, isAuthenticatedUser, currentUser?.uid]);
+
+  const handleLoadOlderRoomMessages = useCallback(async () => {
+    if (!activeRoomId || loadingOlderRoomMessages || roomMessages.length === 0) return;
+    const oldest = roomMessages[0];
+    if (!oldest?.timestamp) {
+      setHasMoreOlderRoomMessages(false);
+      return;
+    }
+    setLoadingOlderRoomMessages(true);
+    try {
+      const { messages: older, hasMore } = await fetchOlderRoomChatMessages(
+        activeRoomId,
+        oldest.timestamp,
+        50
+      );
+      if (older.length > 0) {
+        const existingIds = new Set([
+          ...olderRoomMessagesRef.current.map(m => m.id),
+          ...roomMessages.map(m => m.id),
+        ]);
+        const freshOlder = older.filter(m => !existingIds.has(m.id));
+        if (freshOlder.length > 0) {
+          olderRoomMessagesRef.current = [...freshOlder, ...olderRoomMessagesRef.current];
+          setRoomMessages(prev => {
+            const seen = new Set(prev.map(m => m.id));
+            return [...freshOlder.filter(m => !seen.has(m.id)), ...prev];
+          });
+        }
+      }
+      setHasMoreOlderRoomMessages(hasMore);
+    } catch (err) {
+      console.error('Failed to load earlier room messages:', err);
+    } finally {
+      setLoadingOlderRoomMessages(false);
+    }
+  }, [activeRoomId, loadingOlderRoomMessages, roomMessages]);
 
   // Current active room object
   const activeRoom: VoiceRoom | null = currentRoomState
@@ -389,15 +510,18 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
   );
 
   const watchedLiveUids = React.useMemo(
-    () => [
-      ...activeVoiceRooms.map(r => r.hostUserId),
-      ...scheduledRooms.map(r => r.hostUserId),
-      ...(activeRoom?.speakers.map(s => s.id) || []),
-      ...(activeRoom?.listeners.map(l => l.id) || []),
-      ...pendingSpeakerRequests.map(req => req.uid),
-      ...roomMessages.map(m => m.senderId),
-    ],
-    [activeVoiceRooms, scheduledRooms, activeRoom, pendingSpeakerRequests, roomMessages]
+    () =>
+      isAuthenticatedUser
+        ? [
+            ...activeVoiceRooms.map(r => r.hostUserId),
+            ...scheduledRooms.map(r => r.hostUserId),
+            ...(activeRoom?.speakers.map(s => s.id) || []),
+            ...(activeRoom?.listeners.map(l => l.id) || []),
+            ...pendingSpeakerRequests.map(req => req.uid),
+            ...roomMessages.map(m => m.senderId),
+          ]
+        : [],
+    [isAuthenticatedUser, activeVoiceRooms, scheduledRooms, activeRoom, pendingSpeakerRequests, roomMessages]
   );
 
   const liveUsersMap = useUsersLiveMap(watchedLiveUids);
@@ -524,11 +648,31 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
     }
   }, [isHost, isSpeaker, livekitStatus.isConnected, livekitStatus.canPublishAudio, livekitStatus.isConnecting, activeRoomId, isConnectingLiveKit]);
 
-  // Merge Firestore rooms with default fallback mock rooms if empty
-  const displayRooms: VoiceRoom[] =
-    activeVoiceRooms.length > 0
-      ? activeVoiceRooms.map(convertFirestoreRoomToUIRoom)
-      : fallbackRooms;
+  // Merge server-discovered rooms + real-time Firestore rooms; demo fallback strictly ONLY in Demo Preview Mode
+  const mergedFirestoreRooms = React.useMemo(() => {
+    const map = new Map<string, FirestoreVoiceRoom>();
+    for (const r of discoverApiRooms) {
+      if (isRoomVisibleInPublicDiscovery(r.id, r, currentUser.uid)) {
+        map.set(r.id, r);
+      }
+    }
+    for (const r of activeVoiceRooms) {
+      if (isRoomVisibleInPublicDiscovery(r.id, r, currentUser.uid)) {
+        map.set(r.id, { ...map.get(r.id), ...r });
+      }
+    }
+    return Array.from(map.values());
+  }, [discoverApiRooms, activeVoiceRooms, currentUser.uid]);
+
+  const displayRooms: VoiceRoom[] = isAuthenticatedUser
+    ? mergedFirestoreRooms.map(convertFirestoreRoomToUIRoom)
+    : mergedFirestoreRooms.length > 0
+    ? mergedFirestoreRooms.map(convertFirestoreRoomToUIRoom)
+    : fallbackRooms;
+
+  useEffect(() => {
+    onActiveRoomsCountChange?.(displayRooms.length);
+  }, [displayRooms.length, onActiveRoomsCountChange]);
 
   const filteredRooms = displayRooms.filter(room => {
     const matchesLang =
@@ -537,8 +681,7 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
 
     const matchesCategory =
       selectedCategoryFilter === 'All' ||
-      (room.category && room.category.toLowerCase() === selectedCategoryFilter.toLowerCase()) ||
-      (room.purpose && room.purpose.toLowerCase() === selectedCategoryFilter.toLowerCase());
+      matchesCategoryFilter(room, selectedCategoryFilter);
 
     const matchesAvailability =
       availabilityFilter === 'All' ||
@@ -1432,10 +1575,6 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
       setFormError('Please select a date and time for the scheduled room.');
       return;
     }
-    if (currentCategoryDef.isAdultOnly && !isAdultConfirmed) {
-      setFormError('You must confirm you are 18 or older to create or join a dating room.');
-      return;
-    }
 
     setCreateSubmitting(true);
     setFormError('');
@@ -1452,6 +1591,7 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
             level: newLevel,
             maxParticipants: newMaxParticipants,
             scheduledStartTime: scheduledDateTime,
+            visibility: newVisibility,
           },
           currentUser
         );
@@ -1460,6 +1600,7 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
         setNewTitle('');
         setNewTopic('');
         setScheduledDateTime('');
+        setNewVisibility('public');
         setRoomActionNotice('Scheduled room created! Interested members can see it in upcoming sessions.');
       } else {
         const newRoomId = await createVoiceRoom(
@@ -1472,6 +1613,7 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
             interestTags: selectedInterestTags,
             level: newLevel,
             maxParticipants: newMaxParticipants,
+            visibility: newVisibility,
           },
           currentUser
         );
@@ -1479,7 +1621,7 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
         setIsCreateModalOpen(false);
         setNewTitle('');
         setNewTopic('');
-        setIsAdultConfirmed(false);
+        setNewVisibility('public');
 
         // Auto-join newly created room as host
         await handleJoinRoom(newRoomId, newTitle.trim());
@@ -2362,6 +2504,17 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
                 <Button
                   variant="outline"
                   size="md"
+                  leftIcon={<Gift className="w-4 h-4 text-amber-500" />}
+                  onClick={() => setIsRoomGiftModalOpen(true)}
+                  className="flex-1 sm:flex-none min-h-[44px]"
+                  title="Send Gift in Voice Room"
+                >
+                  Gift
+                </Button>
+
+                <Button
+                  variant="outline"
+                  size="md"
                   leftIcon={<Sparkles className="w-4 h-4 text-[#7958F5]" />}
                   onClick={() => setShowGuidance(!showGuidance)}
                   className="flex-1 sm:flex-none min-h-[44px]"
@@ -2411,6 +2564,18 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
 
             {/* Independent Scrollable Message List */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3 scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-[#2B2363]">
+              {hasMoreOlderRoomMessages && roomMessages.length > 0 && (
+                <div className="flex justify-center pb-1">
+                  <button
+                    type="button"
+                    onClick={handleLoadOlderRoomMessages}
+                    disabled={loadingOlderRoomMessages}
+                    className="px-3 py-1.5 rounded-full text-[11px] font-medium text-[#7958F5] dark:text-[#A58DFB] bg-[#7958F5]/10 hover:bg-[#7958F5]/20 disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    {loadingOlderRoomMessages ? 'Loading earlier messages...' : 'Load earlier messages'}
+                  </button>
+                </div>
+              )}
               {roomMessages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center p-6 text-slate-400 dark:text-slate-500">
                   <MessageSquare className="w-8 h-8 mb-2 opacity-40 text-[#7958F5]" />
@@ -2553,6 +2718,18 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
           </div>
 
           <div className="flex-1 overflow-y-auto scroll-touch p-3 space-y-2.5">
+            {hasMoreOlderRoomMessages && roomMessages.length > 0 && (
+              <div className="flex justify-center pb-1">
+                <button
+                  type="button"
+                  onClick={handleLoadOlderRoomMessages}
+                  disabled={loadingOlderRoomMessages}
+                  className="px-3 py-1.5 rounded-full text-[11px] font-medium text-[#7958F5] dark:text-[#A58DFB] bg-[#7958F5]/10 hover:bg-[#7958F5]/20 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {loadingOlderRoomMessages ? 'Loading earlier messages...' : 'Load earlier messages'}
+                </button>
+              </div>
+            )}
             {roomMessages.length === 0 ? (
               <p className="text-xs text-slate-400 italic text-center py-4">
                 No messages yet. Share vocabulary or questions here!
@@ -2788,6 +2965,29 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
             </Button>
           </div>
 
+          {/* Active Filters Indicator Bar */}
+          {(selectedLanguage !== 'All' || selectedCategoryFilter !== 'All' || availabilityFilter !== 'All') && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-[#7655F6]/10 border border-[#7655F6]/25 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-[#25213D] dark:text-slate-200">
+                <span className="font-semibold text-[#7655F6] dark:text-[#A085FF]">Filtered:</span>
+                {selectedLanguage !== 'All' && <span>{selectedLanguage}</span>}
+                {selectedCategoryFilter !== 'All' && <span>· {selectedCategoryFilter}</span>}
+                {availabilityFilter !== 'All' && <span>· {availabilityFilter}</span>}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedLanguage('All');
+                  setSelectedCategoryFilter('All');
+                  setAvailabilityFilter('All');
+                }}
+                className="text-xs font-semibold text-rose-500 hover:underline cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
           {/* Upcoming Scheduled Voice Rooms (Compact Strip) */}
           {scheduledRooms.length > 0 && (
             <div className="space-y-2">
@@ -2797,39 +2997,58 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {scheduledRooms.map(sRoom => {
                   const isInterested = (sRoom.interestedUids || []).includes(currentUser.uid);
-                  const startTimeFormatted = sRoom.scheduledStartTime
-                    ? new Date(sRoom.scheduledStartTime).toLocaleString([], {
-                        weekday: 'short',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })
-                    : 'Upcoming';
+                  const isHost = sRoom.hostUserId === currentUser.uid || sRoom.currentHostUid === currentUser.uid;
+                  const formatted = formatScheduledRoomTimes(
+                    sRoom.scheduledStartTime,
+                    sRoom.scheduledTimeZone
+                  );
 
                   return (
                     <div
                       key={sRoom.id}
                       className="p-3 rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] flex items-center justify-between gap-2.5"
                     >
-                      <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedScheduledRoomDetails(sRoom)}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
                         <div className="text-[11px] font-semibold text-[#7655F6] dark:text-[#a085ff] truncate">
-                          {sRoom.languageFlag} {sRoom.language} · {startTimeFormatted}
+                          {sRoom.languageFlag} {sRoom.language} · {formatted.localLabel}
                         </div>
+                        {formatted.showHostZone && formatted.hostLabel && (
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                            Host time: {formatted.hostLabel}
+                          </div>
+                        )}
                         <div className="text-xs font-bold text-[#25213D] dark:text-white truncate">
                           {sRoom.title}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          Host: {sRoom.hostName}
+                          Host: {sRoom.hostName} · {(sRoom.interestedUids || []).length} interested
                         </div>
-                      </div>
-                      <Button
-                        type="button"
-                        variant={isInterested ? 'primary' : 'outline'}
-                        size="sm"
-                        onClick={() => toggleRoomInterest(sRoom.id, currentUser.uid, !isInterested)}
-                        className="min-h-[44px] shrink-0 text-xs"
-                      >
-                        {isInterested ? 'Reminding' : 'Remind Me'}
-                      </Button>
+                      </button>
+                      {isHost ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setSelectedScheduledRoomDetails(sRoom)}
+                          className="min-h-[44px] shrink-0 text-xs"
+                        >
+                          Manage
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant={isInterested ? 'primary' : 'outline'}
+                          size="sm"
+                          onClick={() => toggleRoomInterest(sRoom.id, currentUser.uid, !isInterested)}
+                          className="min-h-[44px] shrink-0 text-xs"
+                        >
+                          {isInterested ? 'Reminding' : 'Remind Me'}
+                        </Button>
+                      )}
                     </div>
                   );
                 })}
@@ -2965,7 +3184,7 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
               className="w-full min-h-[44px] text-sm px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white focus:outline-none focus:border-[#7655F6]"
             >
               <option value="All">All Categories</option>
-              {ROOM_CATEGORIES.filter(c => !c.isAdultOnly).map(cat => (
+              {ROOM_CATEGORIES.map(cat => (
                 <option key={cat.id} value={cat.name}>
                   {cat.emoji} {cat.name}
                 </option>
@@ -3101,7 +3320,7 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
                 onChange={e => handleCategoryChange(e.target.value)}
                 className="w-full min-h-[44px] text-xs px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none"
               >
-                {ROOM_CATEGORIES.filter(cat => !cat.isAdultOnly).map(cat => (
+                {ROOM_CATEGORIES.map(cat => (
                   <option key={cat.id} value={cat.name}>
                     {cat.emoji} {cat.name}
                   </option>
@@ -3172,6 +3391,41 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+
+          {/* Room Visibility Privacy Control */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              Room Visibility
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'public' as const, label: 'Public', desc: 'Everyone on NixTalk' },
+                  { id: 'followers_only' as const, label: 'Followers Only', desc: 'Followers & stage' },
+                  { id: 'private' as const, label: 'Private', desc: 'Invite / link only' },
+                ]
+              ).map(opt => {
+                const selected = newVisibility === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setNewVisibility(opt.id)}
+                    className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer min-h-[54px] ${
+                      selected
+                        ? 'bg-[#7958F5]/10 border-[#7958F5] text-[#7958F5] dark:text-[#A085FF]'
+                        : 'bg-slate-50 dark:bg-[#130F35] border-slate-200 dark:border-[#2B2363] text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">{opt.label}</div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-tight">
+                      {opt.desc}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -3439,6 +3693,119 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
       <MicrophoneTestModal
         isOpen={showMicTestModal}
         onClose={() => setShowMicTestModal(false)}
+      />
+
+      {/* Voice Room Virtual Gift Picker */}
+      {activeRoom && (
+        <GiftPickerModal
+          isOpen={isRoomGiftModalOpen}
+          onClose={() => setIsRoomGiftModalOpen(false)}
+          contextType="voice_room"
+          contextId={activeRoom.id}
+          recipients={(() => {
+            const seen = new Set<string>();
+            const list: Array<{ uid: string; name: string; roleLabel?: string }> = [];
+            const addOption = (uid: string | undefined, name: string | undefined, roleLabel: string) => {
+              if (!uid || uid === currentUser.uid || seen.has(uid)) return;
+              seen.add(uid);
+              list.push({
+                uid,
+                name: resolveLiveDisplayName(liveUsersMap, uid, name || 'Member'),
+                roleLabel,
+              });
+            };
+            addOption(effectiveHostUid || activeRoom.host.id, activeRoom.host.name, 'Host');
+            activeRoom.speakers.forEach(s => addOption(s.id, s.name, 'Speaker'));
+            activeRoom.listeners.forEach(l => addOption(l.id, l.name, 'Listener'));
+            return list;
+          })()}
+          onGiftSent={() => void refreshUserProfile()}
+          onOpenWallet={() => setIsRoomWalletOpen(true)}
+        />
+      )}
+
+      <RoomDetailsModal
+        room={selectedScheduledRoomDetails}
+        isOpen={Boolean(selectedScheduledRoomDetails)}
+        onClose={() => setSelectedScheduledRoomDetails(null)}
+        currentUserId={currentUser.uid}
+        liveHostName={
+          selectedScheduledRoomDetails
+            ? resolveLiveDisplayName(
+                liveUsersMap,
+                selectedScheduledRoomDetails.hostUserId,
+                selectedScheduledRoomDetails.hostName
+              )
+            : 'Host'
+        }
+        liveHostAvatar={
+          selectedScheduledRoomDetails
+            ? resolveLiveAvatarUrl(
+                liveUsersMap,
+                selectedScheduledRoomDetails.hostUserId,
+                selectedScheduledRoomDetails.hostAvatar
+              )
+            : ''
+        }
+        isHostOnline={Boolean(
+          selectedScheduledRoomDetails
+            ? liveUsersMap[selectedScheduledRoomDetails.hostUserId]?.isOnline ?? false
+            : false
+        )}
+        isHostFollowed={false}
+        isInterested={Boolean(
+          selectedScheduledRoomDetails &&
+            (selectedScheduledRoomDetails.interestedUids || []).includes(currentUser.uid)
+        )}
+        onJoinRoom={id => {
+          const title = selectedScheduledRoomDetails?.title || 'Voice Room';
+          setSelectedScheduledRoomDetails(null);
+          void handleJoinRoom(id, title);
+        }}
+        onFollowHost={async (hostUid, hostName, hostAvatar, currentlyFollowing) => {
+          if (!currentUser.uid || !hostUid) return;
+          if (currentlyFollowing) {
+            await unfollowUser(currentUser.uid, hostUid).catch(() => {});
+          } else {
+            await followUser(currentUser.uid, currentUser, hostUid, {
+              uid: hostUid,
+              displayName: hostName,
+              photoURL: hostAvatar || '',
+            }).catch(() => {});
+          }
+        }}
+        onViewHostProfile={hostUid => {
+          setSelectedScheduledRoomDetails(null);
+          setSelectedParticipantUid(hostUid);
+        }}
+        onToggleReminder={async (room, nextInterested) => {
+          await toggleRoomInterest(room.id, currentUser.uid, nextInterested);
+        }}
+        onStartScheduledRoom={async room => {
+          await startScheduledRoom(room.id);
+          await handleJoinRoom(room.id, room.title || 'Voice Room');
+        }}
+        onRescheduleRoom={async (room, newStartIso, timeZone) => {
+          await rescheduleScheduledRoom(room.id, currentUser, {
+            newStartTimeIso: newStartIso,
+            timeZone,
+            roomTitle: room.title,
+            interestedUids: room.interestedUids,
+          });
+        }}
+        onCancelRoom={async room => {
+          await cancelScheduledRoom(room.id, currentUser, {
+            roomTitle: room.title,
+            interestedUids: room.interestedUids,
+          });
+        }}
+      />
+
+      <EconomyHubModal
+        isOpen={isRoomWalletOpen}
+        onClose={() => setIsRoomWalletOpen(false)}
+        initialTab="packages"
+        onProfileRefreshRequested={() => void refreshUserProfile()}
       />
     </div>
   );

@@ -36,6 +36,15 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true &&
+         request.auth.token.email == 'zaidkhahhsbq7w@gmail.com') ||
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true)
+      );
+    }
+
     function pairIdFor(uidA, uidB) {
       return uidA < uidB ? (uidA + '_' + uidB) : (uidB + '_' + uidA);
     }
@@ -155,14 +164,14 @@ service cloud.firestore {
       let isLeaving = !(request.auth.uid in incoming().participantUids) &&
         incoming().participantUids.size() == convData.participantUids.size() - 1 &&
         diffKeys.hasOnly(['participantUids', 'adminUids', 'lastMessage', 'lastMessageTime', 'updatedAt']);
-      let isGroupInfoEdit = diffKeys.hasOnly(['name', 'topic', 'description', 'targetLanguage', 'updatedAt']) &&
+      let isGroupInfoEdit = diffKeys.hasOnly(['name', 'topic', 'category', 'description', 'targetLanguage', 'updatedAt']) &&
         ('permissions' in convData) && convData.permissions is map &&
         (('whoCanEditGroupInfo' in convData.permissions && convData.permissions.whoCanEditGroupInfo == 'everyone') ||
          ('whoCanEditGroupInfo' in convData.permissions && convData.permissions.whoCanEditGroupInfo == 'moderators_plus' && isGroupModeratorOrAboveDoc(convData)));
       let isRegularParticipantUpdate = !diffKeys.hasAny([
         'participantUids', 'roles', 'permissions', 'ownerId', 'adminUids',
         'activeInviteCode', 'retentionMode', 'retentionMinutes', 'retentionPolicy', 'temporarySession',
-        'name', 'topic', 'description', 'targetLanguage'
+        'name', 'topic', 'category', 'description', 'targetLanguage'
       ]);
       return isLeaving || isGroupInfoEdit || isRegularParticipantUpdate;
     }
@@ -303,13 +312,37 @@ service cloud.firestore {
         (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128));
     }
 
+    function isValidWallpaperToken(val) {
+      return val is string &&
+        val.size() <= 160 &&
+        !val.matches('.*(https?://|data:|javascript:|url\\(|<|>).*') && (
+          val == '' ||
+          val.matches('^(default|auto_context|doodle_[a-z0-9_]+|pattern_[a-z0-9_]+|grad_[a-z0-9_]+|solid_[a-z0-9_]+)$') ||
+          val.matches('^linear-gradient\\([a-zA-Z0-9.,()%# -]+\\)$')
+        );
+    }
+
+    function isValidWallpaperMapUpdate(existingData, incomingData) {
+      return !('wallpaperBy' in incomingData.diff(existingData).affectedKeys()) || (
+        incomingData.wallpaperBy is map && (
+          (!('wallpaperBy' in existingData) || !(existingData.wallpaperBy is map))
+            ? (incomingData.wallpaperBy.keys().hasOnly([request.auth.uid]) &&
+               (!(request.auth.uid in incomingData.wallpaperBy) || isValidWallpaperToken(incomingData.wallpaperBy[request.auth.uid])))
+            : (incomingData.wallpaperBy.diff(existingData.wallpaperBy).affectedKeys().hasOnly([request.auth.uid]) &&
+               (!(request.auth.uid in incomingData.wallpaperBy) || isValidWallpaperToken(incomingData.wallpaperBy[request.auth.uid])))
+        )
+      );
+    }
+
     function isValidConversationDoc(data) {
       return ('isGroup' in data) && data.isGroup is bool &&
         ('participantUids' in data) && data.participantUids is list &&
         data.participantUids.size() >= 2 && data.participantUids.size() <= 100 &&
         (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
         (!('topic' in data) || (data.topic is string && data.topic.size() <= 160)) &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 80 && !data.category.matches('(?i).*(dating|18\\+).*'))) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        (!('wallpaperBy' in data) || data.wallpaperBy is map) &&
         (!('retentionMode' in data) || data.retentionMode in ['saved', 'temporary', 'temporary_messages']) &&
         (!('retentionMinutes' in data) || data.retentionMinutes == null || (data.retentionMinutes is number && data.retentionMinutes > 0 && data.retentionMinutes <= 43200)) &&
         (!('retentionPolicy' in data) || data.retentionPolicy is map) &&
@@ -322,9 +355,18 @@ service cloud.firestore {
     function isValidMessageDoc(data) {
       return ('senderId' in data) && isValidId(data.senderId) &&
         ('content' in data) && data.content is string && data.content.size() <= 10000 &&
+        !('giftPayload' in data) &&
         (!('messageType' in data) || data.messageType in ['user', 'system']) &&
         (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is number) &&
         (!('sessionId' in data) || data.sessionId == null || (data.sessionId is string && data.sessionId.size() <= 128));
+    }
+
+    function isValidRoomMessageDoc(data, roomId) {
+      return ('senderId' in data) && isValidId(data.senderId) &&
+        ('roomId' in data) && data.roomId == roomId &&
+        ('content' in data) && data.content is string && data.content.size() <= 4000 &&
+        !('giftPayload' in data) &&
+        (!('messageType' in data) || data.messageType == 'user');
     }
 
     function isSystemRetentionMessage(data) {
@@ -397,10 +439,14 @@ service cloud.firestore {
 
     function isValidVoiceRoomCreate(data, roomId) {
       return data.keys().hasAll(['title', 'language', 'level', 'hostUserId', 'status']) &&
+        !roomId.matches('^call_.*') &&
         data.hostUserId == request.auth.uid &&
         (!('id' in data) || data.id == roomId) &&
         data.title is string && data.title.size() > 0 && data.title.size() <= 140 &&
         (!('topic' in data) || (data.topic is string && data.topic.size() <= 300)) &&
+        (!('category' in data) || (data.category is string && data.category != 'Private' && !data.category.matches('(?i).*(dating|18\\+).*'))) &&
+        (!('purpose' in data) || (data.purpose is string && data.purpose != 'Private Call')) &&
+        (!('visibility' in data) || data.visibility in ['public', 'followers_only', 'private']) &&
         data.status in ['active', 'scheduled'] &&
         (!('coHostUids' in data) || data.coHostUids is list) &&
         (!('moderatorUids' in data) || data.moderatorUids is list) &&
@@ -524,6 +570,45 @@ service cloud.firestore {
         !('isAdmin' in data) &&
         !('admin' in data) &&
         !('claims' in data) &&
+        !('purchasedDiamondsBalance' in data) &&
+        !('rewardDiamondsBalance' in data) &&
+        !('legacyDiamondsBalance' in data) &&
+        !('spendableDiamondBalance' in data) &&
+        !('legacyMigrationDone' in data) &&
+        !('lifetimeEligibleSpent' in data) &&
+        !('holderLevel' in data) &&
+        !('holderLevelName' in data) &&
+        !('holderEffectiveBalance' in data) &&
+        !('vipTier' in data) &&
+        !('vipTierName' in data) &&
+        !('creatorStatus' in data) &&
+        !('creatorVerified' in data) &&
+        !('creatorAvailableEarningsCents' in data) &&
+        !('creatorPendingEarningsCents' in data) &&
+        !('creatorPendingSubCentMicros' in data) &&
+        !('creatorAvailableSubCentMicros' in data) &&
+        !('creatorReservedEarningsCents' in data) &&
+        !('creatorPaidEarningsCents' in data) &&
+        !('creatorReversedEarningsCents' in data) &&
+        !('creatorAdjustedEarningsCents' in data) &&
+        !('creatorRecoveryDebtCents' in data) &&
+        !('creatorGiftsReceivedCount' in data) &&
+        !('creatorPurchasedDiamondsReceived' in data) &&
+        !('creatorRewardDiamondsReceived' in data) &&
+        !('purchasedOrderLots' in data) &&
+        !('consecutiveStreakDays' in data) &&
+        !('lastQualifiedDayId' in data) &&
+        !('qualifyingDayHistory' in data) &&
+        !('qualifyingDaysByMonth' in data) &&
+        !('lastWeeklyClaimAnchor' in data) &&
+        !('lastWeeklyClaimStreakMilestone' in data) &&
+        !('streakCycleAnchorDay' in data) &&
+        !('activeSessionState' in data) &&
+        !('activeSessionsMap' in data) &&
+        !('lastGlobalTimeCreditAtMs' in data) &&
+        !('privateFinancialMigrated' in data) &&
+        !('refundDebtDiamonds' in data) &&
+        !('accountStanding' in data) &&
         (!('diamondsBalance' in data) || (data.diamondsBalance is number && data.diamondsBalance == 0)) &&
         (!('totalActiveTimeMillis' in data) || (data.totalActiveTimeMillis is number && data.totalActiveTimeMillis == 0)) &&
         (!('hoursSpoken' in data) || (data.hoursSpoken is number && data.hoursSpoken == 0)) &&
@@ -537,24 +622,95 @@ service cloud.firestore {
         (!('targetLanguageCode' in data) || (data.targetLanguageCode is string && data.targetLanguageCode.size() >= 2 && data.targetLanguageCode.size() <= 16)) &&
         (!('preferredTranslationLanguage' in data) || (data.preferredTranslationLanguage is string && data.preferredTranslationLanguage.size() >= 2 && data.preferredTranslationLanguage.size() <= 80)) &&
         (!('preferredTranslationLanguageCode' in data) || (data.preferredTranslationLanguageCode is string && data.preferredTranslationLanguageCode.size() >= 2 && data.preferredTranslationLanguageCode.size() <= 16)) &&
-        (!('autoTranslateMessages' in data) || data.autoTranslateMessages is bool);
+        (!('autoTranslateMessages' in data) || data.autoTranslateMessages is bool) &&
+        (!('chatWallpaperDefault' in data) || isValidWallpaperToken(data.chatWallpaperDefault)) &&
+        (!('chatWallpaperDim' in data) || (data.chatWallpaperDim is number && data.chatWallpaperDim >= 0 && data.chatWallpaperDim <= 40));
+    }
+
+    function isValidPublicProfileDoc(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'profileVisibility']) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'username', 'photoURL', 'avatar', 'bio', 'gender',
+          'nativeLanguages', 'learningLanguages', 'nativeLanguageCode', 'targetLanguageCode',
+          'proficiencyLevels', 'learningGoals', 'interests',
+          'countryCode', 'countryName', 'countryFlag',
+          'profileVisibility', 'fieldVisibility', 'groupDiscovery',
+          'showOnlineStatus', 'isOnline', 'lastActiveAt',
+          'isLiveStreaming', 'currentStreamRoomId',
+          'hoursSpoken', 'streakDays', 'followersCount', 'followingCount', 'totalActiveTimeMillis',
+          'creatorStatus', 'creatorVerified', 'vipTier', 'vipTierName', 'holderLevel', 'holderLevelName',
+          'prestigeSettings', 'onboardingCompleted', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        !('email' in data) &&
+        !('role' in data) &&
+        !('roles' in data) &&
+        !('isAdmin' in data) &&
+        !('diamondsBalance' in data) &&
+        !('purchasedDiamondsBalance' in data) &&
+        !('rewardDiamondsBalance' in data) &&
+        !('accountDeleted' in data) &&
+        !('deletedAt' in data) &&
+        data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 120 &&
+        data.profileVisibility in ['public', 'partners'] &&
+        (!('username' in data) || (data.username is string && data.username.size() <= 60)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 2048)) &&
+        (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 2048)) &&
+        (!('nativeLanguages' in data) || data.nativeLanguages is list) &&
+        (!('learningLanguages' in data) || data.learningLanguages is list) &&
+        (!('interests' in data) || data.interests is list);
+    }
+
+    match /publicProfiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        resource == null ||
+        isOwner(userId) ||
+        existing().profileVisibility != 'private'
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        (existing().profileVisibility in ['public', 'partners'] && request.query.limit <= 60)
+      );
+      allow create, update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidPublicProfileDoc(incoming(), userId);
+      allow delete: if isOwner(userId) && isValidId(userId);
     }
 
     match /users/{userId} {
       allow get: if isSignedIn();
-      allow list: if isSignedIn() && request.query.limit <= 50;
+      allow list: if isAdmin();
 
       allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfileCreate(incoming(), userId);
       allow update: if isOwner(userId) &&
         incoming().uid == userId &&
         !incoming().diff(existing()).affectedKeys().hasAny([
-          'diamondsBalance', 'role', 'roles', 'isAdmin', 'admin', 'claims', 'totalActiveTimeMillis'
+          'diamondsBalance', 'purchasedDiamondsBalance', 'rewardDiamondsBalance',
+          'legacyDiamondsBalance', 'spendableDiamondBalance', 'legacyMigrationDone',
+          'lifetimeEligibleSpent', 'holderLevel', 'holderLevelName', 'holderEffectiveBalance',
+          'vipTier', 'vipTierName', 'creatorStatus', 'creatorVerified',
+          'creatorAvailableEarningsCents', 'creatorPendingEarningsCents',
+          'creatorPendingSubCentMicros', 'creatorAvailableSubCentMicros',
+          'creatorReservedEarningsCents', 'creatorPaidEarningsCents',
+          'creatorReversedEarningsCents', 'creatorAdjustedEarningsCents',
+          'creatorRecoveryDebtCents', 'creatorGiftsReceivedCount',
+          'creatorPurchasedDiamondsReceived', 'creatorRewardDiamondsReceived',
+          'purchasedOrderLots', 'consecutiveStreakDays', 'streakDays',
+          'lastQualifiedDayId', 'qualifyingDayHistory', 'qualifyingDaysByMonth',
+          'lastWeeklyClaimAnchor', 'lastWeeklyClaimStreakMilestone', 'streakCycleAnchorDay',
+          'activeSessionState', 'activeSessionsMap', 'lastGlobalTimeCreditAtMs',
+          'privateFinancialMigrated', 'refundDebtDiamonds', 'accountStanding',
+          'role', 'roles', 'isAdmin', 'admin', 'claims', 'totalActiveTimeMillis',
+          'followersCount', 'hoursSpoken'
         ]) &&
         (!('nativeLanguageCode' in incoming()) || incoming().nativeLanguageCode.size() >= 2) &&
         (!('targetLanguageCode' in incoming()) || incoming().targetLanguageCode.size() >= 2) &&
         (!('preferredTranslationLanguage' in incoming()) || (incoming().preferredTranslationLanguage is string && incoming().preferredTranslationLanguage.size() >= 2 && incoming().preferredTranslationLanguage.size() <= 80)) &&
         (!('preferredTranslationLanguageCode' in incoming()) || (incoming().preferredTranslationLanguageCode is string && incoming().preferredTranslationLanguageCode.size() >= 2 && incoming().preferredTranslationLanguageCode.size() <= 16)) &&
         (!('autoTranslateMessages' in incoming()) || incoming().autoTranslateMessages is bool) &&
+        (!('chatWallpaperDefault' in incoming()) || isValidWallpaperToken(incoming().chatWallpaperDefault)) &&
+        (!('chatWallpaperDim' in incoming()) || (incoming().chatWallpaperDim is number && incoming().chatWallpaperDim >= 0 && incoming().chatWallpaperDim <= 40)) &&
         (!('email' in incoming().diff(existing()).affectedKeys()) || (request.auth.token.email != null && incoming().email == request.auth.token.email));
 
       match /privacy/{settingId} {
@@ -679,6 +835,61 @@ service cloud.firestore {
       match /transactions/{txId} {
         allow list: if isOwner(userId);
         allow get: if isOwner(userId) && isValidId(txId);
+        allow create, update, delete: if false;
+      }
+      match /purchasedDiamondLedger/{entryId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow create, update, delete: if false;
+      }
+      match /rewardDiamondLedger/{entryId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow create, update, delete: if false;
+      }
+      match /creatorEarningsLedger/{entryId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow create, update, delete: if false;
+      }
+      match /weeklyClaims/{claimId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(claimId);
+        allow create, update, delete: if false;
+      }
+      match /monthlyClaims/{monthId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(monthId);
+        allow create, update, delete: if false;
+      }
+      match /campaignClaims/{campaignId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(campaignId);
+        allow create, update, delete: if false;
+      }
+      match /verifiedShares/{shareId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(shareId);
+        allow create, update, delete: if false;
+      }
+      match /holderSnapshots/{dayId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(dayId);
+        allow create, update, delete: if false;
+      }
+      match /giftHistory/{giftTxId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(giftTxId);
+        allow create, update, delete: if false;
+      }
+      match /private/{docId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && docId in ['financial', 'info'];
+        allow create, update, delete: if false;
+      }
+      match /verifiedLessons/{lessonId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(lessonId);
         allow create, update, delete: if false;
       }
       match /dailyPlans/{planId} {
@@ -847,7 +1058,14 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
         isValidId(conversationId) &&
         isValidConversationDoc(incoming()) &&
-        request.auth.uid in incoming().participantUids && (
+        request.auth.uid in incoming().participantUids &&
+        (!('wallpaperBy' in incoming()) || (
+          incoming().wallpaperBy is map && (
+            incoming().wallpaperBy.size() == 0 ||
+            (incoming().wallpaperBy.keys().hasOnly([request.auth.uid]) &&
+             isValidWallpaperToken(incoming().wallpaperBy[request.auth.uid]))
+          )
+        )) && (
           (incoming().isGroup == true && incoming().participantUids.size() >= 3) ||
           (incoming().isGroup == false &&
            incoming().participantUids.size() == 2 &&
@@ -856,6 +1074,7 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
         isValidId(conversationId) &&
         isValidConversationDoc(incoming()) &&
+        isValidWallpaperMapUpdate(existing(), incoming()) &&
         incoming().isGroup == existing().isGroup && (
           // Tier 1: Direct 1:1 conversation updates (participantUids strictly immutable)
           (existing().isGroup == false &&
@@ -912,7 +1131,7 @@ service cloud.firestore {
           isValidId(messageId) &&
           isUnexpiredMessageDoc(existing()) &&
           isValidMessageDoc(incoming()) &&
-          !incoming().diff(existing()).affectedKeys().hasAny(['expiresAt', 'messageType', 'systemEvent', 'senderId']) && (
+          !incoming().diff(existing()).affectedKeys().hasAny(['expiresAt', 'messageType', 'systemEvent', 'senderId', 'giftPayload']) && (
             existing().senderId == request.auth.uid ||
             !incoming().diff(existing()).affectedKeys().hasAny(['content', 'attachment', 'isDeleted', 'deletedBy'])
           );
@@ -977,11 +1196,27 @@ service cloud.firestore {
     }
 
     match /rooms/{roomId} {
-      allow get: if isSignedIn() && isValidId(roomId);
+      allow get: if isSignedIn() && isValidId(roomId) && (
+        resource == null || (
+          !roomId.matches('^call_.*') &&
+          (!('category' in resource.data) || resource.data.category != 'Private') &&
+          (!('purpose' in resource.data) || resource.data.purpose != 'Private Call') && (
+            !('visibility' in resource.data) ||
+            resource.data.visibility == 'public' ||
+            isRoomParticipantDoc(resource.data) ||
+            isValidRoomRole(resource.data, request.auth.uid) ||
+            (resource.data.visibility == 'followers_only' &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)/following/$(resource.data.hostUserId))) ||
+            isAdmin()
+          )
+        )
+      );
       allow list: if isSignedIn() && (
-        resource.data.status in ['active', 'scheduled', 'empty_grace_period'] ||
+        isAdmin() ||
         resource.data.hostUserId == request.auth.uid ||
-        request.query.limit <= 100
+        (resource.data.visibility == 'public' &&
+         resource.data.status in ['active', 'scheduled', 'empty_grace_period'] &&
+         request.query.limit <= 50)
       );
       allow create: if isSignedIn() &&
         isValidId(roomId) &&
@@ -1225,13 +1460,16 @@ service cloud.firestore {
         allow list: if isSignedIn();
         allow create: if isSignedIn() &&
           isValidId(messageId) &&
+          isValidRoomMessageDoc(incoming(), roomId) &&
           incoming().senderId == request.auth.uid &&
-          incoming().roomId == roomId &&
           exists(/databases/$(database)/documents/rooms/$(roomId)) &&
-          get(/databases/$(database)/documents/rooms/$(roomId)).data.status in ['active', 'empty_grace_period'];
+          get(/databases/$(database)/documents/rooms/$(roomId)).data.status in ['active', 'empty_grace_period'] &&
+          isRoomParticipantDoc(get(/databases/$(database)/documents/rooms/$(roomId)).data);
         allow update: if isSignedIn() &&
           isValidId(messageId) &&
-          resource.data.senderId == request.auth.uid;
+          isValidRoomMessageDoc(incoming(), roomId) &&
+          resource.data.senderId == request.auth.uid &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['senderId', 'roomId', 'messageType', 'giftPayload']);
         allow delete: if isSignedIn() &&
           isValidId(messageId) &&
           (resource.data.senderId == request.auth.uid || isRoomHostOrCoHost(roomId));
@@ -1271,6 +1509,99 @@ service cloud.firestore {
         allow get, list: if isValidId(callId) && isCallParticipant(callId);
         allow create, update, delete: if isValidId(callId) && isValidId(candId) && isCallRecipient(callId);
       }
+    }
+
+    // =========================================================
+    // NIXTALK DIAMOND ECONOMY (SERVER-AUTHORITATIVE COLLECTIONS)
+    // =========================================================
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /economyConfigs/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /economyConfigHistory/{versionId} {
+      allow get: if isAdmin() && isValidId(versionId);
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /economyAuditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /diamondOrders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        (resource != null && resource.data.uid == request.auth.uid) || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid || isAdmin()
+      );
+      allow create, update, delete: if false;
+    }
+
+    match /paymentWebhookEvents/{eventId} {
+      allow get: if isAdmin() && isValidId(eventId);
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /giftIdempotency/{idemId} {
+      allow read, write: if false;
+    }
+
+    match /giftTransactions/{giftTxId} {
+      allow get: if isSignedIn() && isValidId(giftTxId) && (
+        (resource != null && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid)) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.senderUid == request.auth.uid ||
+        resource.data.recipientUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create, update, delete: if false;
+    }
+
+    match /creatorApplications/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /withdrawalRequests/{reqId} {
+      allow get: if isSignedIn() && isValidId(reqId) && (
+        (resource != null && resource.data.creatorUid == request.auth.uid) || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.creatorUid == request.auth.uid || isAdmin()
+      );
+      allow create, update, delete: if false;
+    }
+
+    match /payoutSecrets/{secretId} {
+      allow read, write: if false;
+    }
+
+    match /creatorPayoutSecrets/{uid} {
+      allow read, write: if false;
+    }
+
+    match /distributedLocks/{lockId} {
+      allow read, write: if false;
+    }
+
+    match /rateLimits/{bucketId} {
+      allow read, write: if false;
     }
   }
 }
