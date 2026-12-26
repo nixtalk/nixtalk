@@ -18,6 +18,9 @@ export interface PreviewFinancialConfig {
   namespace: string;
   timeoutMs: number;
   dataDir: string;
+  purchaseWebhookSecret?: string;
+  /** PKR accounting/FX rules remain disabled until explicitly approved. */
+  allowPkrAccounting?: boolean;
   paddle: PaddleSandboxConfig;
 }
 
@@ -63,6 +66,8 @@ export function loadPreviewFinancialConfig(env: Env = process.env): PreviewFinan
     namespace,
     timeoutMs,
     dataDir: env.PREVIEW_FINANCIAL_DATA_DIR || path.join(os.homedir(), '.nixtalk-preview-financial'),
+    purchaseWebhookSecret: (env.PREVIEW_PURCHASE_WEBHOOK_SECRET || '').trim(),
+    allowPkrAccounting: String(env.PADDLE_ALLOW_PKR_ACCOUNTING || '').trim().toLowerCase() === 'true',
     paddle: {
       apiKey: (env.PADDLE_SANDBOX_API_KEY || '').trim(),
       webhookSecret: (env.PADDLE_SANDBOX_WEBHOOK_SECRET || '').trim(),

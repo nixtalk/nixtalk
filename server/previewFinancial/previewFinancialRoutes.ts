@@ -3,6 +3,8 @@ import { AuditTrail, FileAuditStore, wasAudited, type AuditEntry, type AuditFilt
 import { loadPreviewFinancialConfig, type PreviewFinancialConfig } from './config';
 import { FinancialDomainService, isAccountKind, type AccountKind, type OperationContext } from './domainService';
 import { FinancialError } from './errors';
+import { FileDiamondOrderStore } from './diamondOrderStore';
+import { DiamondPurchaseService, verifyPurchaseWebhook } from './diamondPurchaseService';
 import { firestoreGiftProfiles, GiftSpendingService, isValidId } from './giftSpendingService';
 import { createKeyedLock } from './keyedLock';
 import { BlnkHttpLedgerAdapter, type LedgerTransaction, type PostResult } from './ledgerAdapter';
@@ -22,8 +24,10 @@ export interface PreviewFinancialServices {
   audit: AuditTrail;
   gifts: GiftSpendingService;
   domain: FinancialDomainService;
+  purchases: DiamondPurchaseService;
   subscriptions: SubscriptionService;
   paddle: PaddleSandboxAdapter;
+  purchaseWebhookSecret?: string;
 }
 
 export interface PreviewFinancialRoutesDeps {
@@ -59,18 +63,36 @@ export function createPreviewFinancialServices(
   });
   const getEconomyConfig = async () => (await import('../economyEngine')).getEffectiveEconomyConfig(getDb());
   const audit = new AuditTrail(new FileAuditStore(config.dataDir), config.namespace, getNow);
+  const withLock = createKeyedLock();
   const domain = new FinancialDomainService({
     ledger,
     namespace: config.namespace,
     audit,
     getEconomyConfig,
-    withLock: createKeyedLock(),
+    withLock,
     getNow,
   });
   const gifts = new GiftSpendingService(domain, audit, getEconomyConfig, firestoreGiftProfiles(getDb), getNow);
+  const purchases = new DiamondPurchaseService(
+    new FileDiamondOrderStore(config.dataDir),
+    domain,
+    audit,
+    getEconomyConfig,
+    { allowPkrAccounting: config.allowPkrAccounting, withLock, getNow }
+  );
   const paddle = new PaddleSandboxAdapter(config.paddle);
-  const subscriptions = new SubscriptionService(new FileSubscriptionStore(config.dataDir), paddle, domain);
-  return { audit, domain, gifts, paddle, subscriptions };
+  const subscriptions = new SubscriptionService(new FileSubscriptionStore(config.dataDir), paddle, domain, {
+    allowPkrAccounting: config.allowPkrAccounting,
+  });
+  return {
+    audit,
+    domain,
+    gifts,
+    purchases,
+    paddle,
+    subscriptions,
+    purchaseWebhookSecret: config.purchaseWebhookSecret,
+  };
 }
 
 /** Finishes webhooks left over from a restart or a ledger outage. */
@@ -148,7 +170,7 @@ function transactionBody(transaction: LedgerTransaction, replayed = false) {
 
 export function registerPreviewFinancialRoutes(deps: PreviewFinancialRoutesDeps) {
   const { app, getNow, requireAuthUser, isAdmin, enforceRateLimit } = deps;
-  const { audit, domain, gifts, paddle, subscriptions } = deps.services;
+  const { audit, domain, gifts, purchases, paddle, subscriptions, purchaseWebhookSecret } = deps.services;
 
   function sendError(res: express.Response, err: unknown) {
     if (err instanceof FinancialError) {
@@ -231,6 +253,7 @@ export function registerPreviewFinancialRoutes(deps: PreviewFinancialRoutesDeps)
     ledger: (await domain.isHealthy()) ? 'up' : 'down',
     paddleSandbox: paddle.isConfigured ? 'configured' : 'not_configured',
     paddleWebhook: paddle.webhookSecret ? 'configured' : 'not_configured',
+    purchaseWebhook: purchaseWebhookSecret ? 'configured' : 'not_configured',
   }));
 
   adminRoute('get', '/users/:uid/accounts', async req => ({
@@ -332,6 +355,46 @@ export function registerPreviewFinancialRoutes(deps: PreviewFinancialRoutesDeps)
       // Paddle allows five seconds, so reply once the event is saved and process it afterwards.
       res.json({ received: true, duplicate: !isNew });
       subscriptions.drain().catch(err => console.error('[preview-financial]', err?.message));
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  // --- Diamond Purchases (Preview-only; Paddle strictly prohibited for virtual currency) ---
+
+  userRoute(
+    'post',
+    '/purchases/checkout',
+    async (req, user) => {
+      const key = String(req.headers['idempotency-key'] || '');
+      return purchases.createCheckout(user.uid, req.body || {}, key);
+    },
+    { name: 'purchases', perMinute: 30 }
+  );
+
+  userRoute('get', '/purchases/orders', async (_req, user) => ({
+    orders: await purchases.listOrdersForUser(user.uid),
+  }));
+
+  userRoute('get', '/purchases/orders/:orderId', async (req, user) => ({
+    order: await purchases.getOrderForUser(user.uid, req.params.orderId, await isAdmin(user)),
+  }));
+
+  app.post(`${BASE}/webhooks/purchases`, async (req, res) => {
+    try {
+      const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+      if (!(await enforceRateLimit(`preview_purchase_webhook:${ip}`, 120, 60_000, res, 'Too many requests.'))) return;
+      if (!purchaseWebhookSecret) {
+        throw new FinancialError(503, 'purchase_webhook_not_configured', 'Purchase webhooks are not configured.');
+      }
+      const event = verifyPurchaseWebhook({
+        rawBody: String((req as any).rawBody || ''),
+        signatureHeader: req.headers['x-preview-signature'],
+        secret: purchaseWebhookSecret,
+        nowMs: getNow(),
+      });
+      const result = await purchases.handleWebhook(event);
+      res.json({ received: true, duplicate: result.duplicate, order: result.order });
     } catch (err) {
       sendError(res, err);
     }

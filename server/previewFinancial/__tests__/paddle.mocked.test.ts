@@ -157,4 +157,56 @@ describe('MOCKED: Paddle Sandbox subscriptions (signed locally, not sent by Padd
     await app.sendWebhook(subscription('active', 3, { custom_data: { nixtalk_uid: 'mallory' } }));
     expect(await current('mallory')).toBeUndefined();
   });
+
+  it('ignores missing currency, unsupported EUR, and PKR by default', async () => {
+    await app.sendWebhook(subscription('active', 1));
+    await app.sendWebhook(event('transaction.completed', {
+      id: 'txn_nocur', subscription_id: 'sub_1', custom_data, items, origin: 'web', details: { totals: { grand_total: '999' } },
+    }, 2));
+    await app.sendWebhook(event('transaction.completed', {
+      id: 'txn_eur', subscription_id: 'sub_1', custom_data, items, origin: 'web', currency_code: 'EUR', details: { totals: { grand_total: '999' } },
+    }, 3));
+    await app.sendWebhook(event('transaction.completed', {
+      id: 'txn_pkr', subscription_id: 'sub_1', custom_data, items, origin: 'web', currency_code: 'PKR', details: { totals: { grand_total: '28000' } },
+    }, 4));
+    const events = Object.values((await app.store.read()).events);
+    expect(events.some(e => e.note === 'missing_currency')).toBe(true);
+    expect(events.some(e => e.note === 'unsupported_currency')).toBe(true);
+    expect(events.some(e => e.note === 'pkr_accounting_not_approved')).toBe(true);
+    expect(revenue()).toBe(0);
+  });
+
+  it('allows PKR subscription payments only when allowPkrAccounting is enabled', async () => {
+    const pkrLedger = new FakeLedger();
+    const pkrApp = await startTestApp(pkrLedger, { allowPkrAccounting: true });
+    try {
+      await pkrApp.sendWebhook(subscription('active', 1));
+      await pkrApp.sendWebhook(event('transaction.completed', {
+        id: 'txn_pkr_ok', subscription_id: 'sub_1', custom_data, items, origin: 'web', currency_code: 'PKR', details: { totals: { grand_total: '28000' } },
+      }, 2));
+      expect(pkrLedger.accounts.get('@nt:test_unit:system:subscription_revenue|PKR')?.balance).toBe(28000);
+    } finally {
+      await pkrApp.stop();
+    }
+  });
+
+  it('blocks duplicate adjustment IDs and cumulative over-refunds', async () => {
+    await app.sendWebhook(subscription('active', 1));
+    await app.sendWebhook(payment('txn_paid', 2, 'web', '999'));
+    await app.sendWebhook(event('adjustment.updated', {
+      id: 'adj_dup', transaction_id: 'txn_paid', action: 'refund', status: 'approved', subscription_id: 'sub_1', currency_code: 'USD', totals: { total: '400' },
+    }, 3));
+    // Distinct event_id, same adjustment.id
+    await app.sendWebhook(event('adjustment.updated', {
+      id: 'adj_dup', transaction_id: 'txn_paid', action: 'refund', status: 'approved', subscription_id: 'sub_1', currency_code: 'USD', totals: { total: '400' },
+    }, 4));
+    // Cumulative 400 + 700 = 1100 > 999
+    await app.sendWebhook(event('adjustment.updated', {
+      id: 'adj_over', transaction_id: 'txn_paid', action: 'refund', status: 'approved', subscription_id: 'sub_1', currency_code: 'USD', totals: { total: '700' },
+    }, 5));
+    expect(revenue()).toBe(599);
+    const events = Object.values((await app.store.read()).events);
+    expect(events.some(e => e.note === 'duplicate_adjustment')).toBe(true);
+    expect(events.some(e => e.note === 'refund_exceeds_payment')).toBe(true);
+  });
 });

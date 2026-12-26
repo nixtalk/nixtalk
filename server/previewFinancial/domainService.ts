@@ -237,6 +237,62 @@ export class FinancialDomainService {
   }
 
   /**
+   * System-only settlement for verified Diamond purchase webhooks.
+   * Uses the exact same NTPD asset, system issuance account, deterministic reference,
+   * and `nt_operation: 'deposit'` metadata so prestige & FIFO refunds stay 100% consistent.
+   */
+  creditPurchasedDiamondOrder(uid: string, amount: number, ctx: OperationContext): Promise<PostResult> {
+    return this.audited('purchase_deposit', ctx, { targetUid: uid, kind: 'purchased_diamonds', amount }, async () => {
+      if (ctx.actorRole !== 'system') {
+        throw new FinancialError(403, 'system_required', 'Verified system webhook actor is required.');
+      }
+      const { currency, funding } = ACCOUNT_KINDS.purchased_diamonds;
+      const source = await this.systemAccount(funding, currency);
+      const destination = await this.userAccount(uid, 'purchased_diamonds');
+      return this.post('deposit', source, destination, amount, ctx, { allowOverdraft: true });
+    });
+  }
+
+  /**
+   * System-only full refund for verified Diamond purchase refund/chargeback webhooks.
+   * Reuses namespace ownership checks, spend locking, and FIFO unspent-deposit protection
+   * so already-spent Diamonds trigger `refund_requires_review` rather than negative balances.
+   */
+  refundPurchasedDiamondOrder(transactionId: string, ctx: OperationContext): Promise<PostResult> {
+    return this.audited('purchase_refund', ctx, { transactionId }, async () => {
+      if (ctx.actorRole !== 'system') {
+        throw new FinancialError(403, 'system_required', 'Verified system webhook actor is required.');
+      }
+      const { transaction: original, source, destination } = await this.ownTransaction(transactionId);
+      if (
+        original.status !== 'APPLIED' ||
+        original.metadata.nt_operation !== 'deposit' ||
+        original.currency !== ACCOUNT_KINDS.purchased_diamonds.currency
+      ) {
+        throw new FinancialError(409, 'not_refundable', 'Only completed Purchased Diamond deposits can be refunded here.');
+      }
+      const reference = this.reference('refund', original.id);
+      return this.deps.withLock(this.spendLock(destination.indicator), async () => {
+        if (!(await this.ledger.findByReference(reference))) {
+          const rows = await this.ledger.listTransactions(destination.id);
+          if (unspentFromDeposit(destination.id, rows, original.id) < original.amount) {
+            throw new FinancialError(409, 'refund_requires_review', 'Some of these Diamonds were already used. Review is required.');
+          }
+        }
+        return this.ledger.post({
+          source: destination,
+          destination: source,
+          amount: original.amount,
+          reference,
+          description: ctx.reason,
+          metadata: { ...this.metadata('refund', ctx), nt_refund_of: original.id },
+          allowOverdraft: false,
+        });
+      });
+    });
+  }
+
+  /**
    * Spends a user's own Purchased Diamonds once. The callback sees the user's standing and sets the
    * price while the user is locked, so two requests cannot both rely on the same balance.
    */
