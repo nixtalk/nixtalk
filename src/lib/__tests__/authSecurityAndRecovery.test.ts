@@ -382,7 +382,7 @@ describe('NixTalk Authentication Security, Verification & Password Recovery Suit
       expect(firestoreRules).toContain('request.auth.token.email_verified == true');
       expect(firestoreRules).toContain('return isVerifiedUser();');
       expect(firestoreRules).toContain(
-        "(!('email' in incoming().diff(existing()).affectedKeys()) || (request.auth.token.email != null && incoming().email == request.auth.token.email))"
+        "(!('email' in incoming().diff(existing()).affectedKeys()) || incoming().get('email', '') == '')"
       );
       expect(firestoreRules).not.toMatch(/match \/vocabulary_master\/\{vocabId\}[\s\S]*allow read:\s*if\s*true/);
 

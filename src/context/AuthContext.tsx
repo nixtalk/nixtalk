@@ -34,7 +34,13 @@ import { auth, db, googleProvider, handleFirestoreError, OperationType, safeFire
 import { UserProfile, ProficiencyLevel, GenderOption } from '../types';
 import { getCountryFlag, getCountryByCode } from '../data/countries';
 import { getLanguageCode, resolveSupportedLanguage } from '../lib/languageUtils';
-import { normalizeFieldVisibility, syncOwnPublicProfile } from '../lib/userService';
+import {
+  getBadgeSignature,
+  normalizeFieldVisibility,
+  removeStoredAccountEmail,
+  syncOwnPublicProfile,
+} from '../lib/userService';
+import { backfillBlockIndex } from '../lib/blockIndex';
 import { mergePublicAndPrivateFinancialData, PRIVATE_FINANCIAL_FIELDS } from '../lib/economyConfig';
 import { clearUserTranslationCache } from '../lib/translationService';
 import { realtimeWsClient } from '../lib/realtimeWsClient';
@@ -245,11 +251,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const built = buildUserProfile(firebaseUser, merged);
         setUserProfile(built);
         void syncOwnPublicProfile(firebaseUser.uid, built);
+        void removeStoredAccountEmail(firebaseUser.uid, docSnap.data());
+        void backfillBlockIndex(firebaseUser.uid);
       } else {
         const defaultCountry = getCountryByCode('PK');
         const initialProfileData = {
           uid: firebaseUser.uid,
-          email: firebaseUser.email || '',
           displayName: firebaseUser.displayName || 'New Learner',
           photoURL: firebaseUser.photoURL || '',
           bio: 'Passionate about languages!',
@@ -284,6 +291,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await setDoc(userDocRef, initialProfileData);
           const createdProfile: UserProfile = {
             ...initialProfileData,
+            email: firebaseUser.email || '',
             id: firebaseUser.uid,
             name: initialProfileData.displayName,
             avatar: initialProfileData.photoURL,
@@ -435,14 +443,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const merged = mergePublicAndPrivateFinancialData(latestPublicData, latestPrivateData);
           const nextProfile = buildUserProfile(activeUser, merged);
           setUserProfile(nextProfile);
+          return nextProfile;
         };
+        let publishedBadges: string | null = null;
 
         unsubOwnProfile = onSnapshot(
           doc(db, 'users', activeUser.uid),
           snap => {
             if (!snap.exists()) return;
             latestPublicData = snap.data();
-            emitMergedProfile();
+            const currentProfile = emitMergedProfile();
+            const badges = getBadgeSignature(latestPublicData);
+            if (publishedBadges !== null && publishedBadges !== badges && currentProfile) {
+              void syncOwnPublicProfile(activeUser.uid, currentProfile);
+            }
+            publishedBadges = badges;
             if (auth.currentUser && typeof latestPublicData.photoURL === 'string' && auth.currentUser.photoURL !== latestPublicData.photoURL) {
               updateProfile(auth.currentUser, { photoURL: latestPublicData.photoURL }).catch(() => {});
             }

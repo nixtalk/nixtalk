@@ -1239,7 +1239,6 @@ describe.skipIf(!hasEmulator)('Firestore Security Rules — User Creation, Activ
     await assertSucceeds(
       alice.firestore().doc('users/alice').set({
         uid: 'alice',
-        email: 'alice@example.com',
         displayName: 'Alice',
         nativeLanguages: ['English'],
         learningLanguages: ['Spanish'],
@@ -1801,7 +1800,13 @@ describe.skipIf(!hasEmulator)('Firestore Security Rules — Diamond Economy, Pre
 
     // 3. Non-hosts (co-host on non-delegated room, moderator, speaker, listener, stranger) and unverified users denied
     for (const ctx of [unverifiedAlice, carol, dave, eve, bob, stranger]) {
-      await assertFails(ctx.firestore().doc('rooms/sched_open').update(validPatch));
+      await assertFails(
+        ctx.firestore().doc('rooms/sched_open').update({
+          ...validPatch,
+          // A new time, because step 1 already saved validPatch and repeating it would change nothing protected.
+          scheduledStartTime: '2026-12-30T18:30:00.000Z',
+        })
+      );
     }
 
     // 4. Active, empty_grace_period, closing, closed, and ended rooms cannot be rescheduled

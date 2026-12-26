@@ -121,7 +121,6 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         uid: currentUser.uid,
         displayName: currentUser.displayName || currentUser.name || 'NixTalk Member',
         photoURL: currentUser.photoURL || currentUser.avatar || '',
-        email: currentUser.email || '',
         nativeLanguage: currentUser.nativeLanguages?.[0] || 'English',
       });
       setFeedback({ type: 'success', text: `Accepted chat invitation from ${inv.senderName}.` });
