@@ -517,7 +517,13 @@ describe('NixTalk Diamond Economy — Hardening, Webhook Anti-Spoofing & Reconci
     expect(analytics.json.orders.refundedOrdersCount).toBe(1);
   });
 
-  test('3. Chargeback Waterfall Auto-Rejects Open Withdrawal Without Double-Counting Recovery Debt', async () => {
+  test.each([
+    // An open request is rejected and its surplus returns to the creator's in-app balance.
+    { before: 'pending_review', after: 'rejected', reserved: 0, available: 2000, debt: 0 },
+    { before: 'approved', after: 'rejected', reserved: 0, available: 2000, debt: 0 },
+    // A request already in processing keeps its status; the shortfall becomes debt.
+    { before: 'processing', after: 'processing', reserved: 2000, available: 0, debt: 1000 },
+  ])('3. Chargeback Waterfall turns an existing $before withdrawal into $after and never pays it', async expected => {
     const chk = await api('/api/economy/packages/checkout', 'token_alice', 'POST', {
       packageId: 'pkg_premium_6500', // 7250 Diamonds, $39.99
       provider: 'stripe',
@@ -542,22 +548,20 @@ describe('NixTalk Diamond Economy — Hardening, Webhook Anti-Spoofing & Reconci
       idempotencyKey: 'wd_wf_gift',
     });
 
-    // Seed Bob with $20 previously earned legitimate available so after maturation ($35) he requests $30 withdrawal
+    // Seed Bob with $20 previously earned legitimate available so $35 after maturation, $30 of it reserved before the lock
     setPrivateFinancial('bob_uid', { creatorAvailableEarningsCents: 2000 });
     mockNowMs += 15 * 24 * 60 * 60 * 1000;
-    const wd = await api('/api/economy/creator/withdrawals', 'token_bob', 'POST', {
-      currency: 'USD',
+    await api('/api/economy/summary', 'token_bob');
+    expect(getFinancial('bob_uid')?.creatorAvailableEarningsCents).toBe(3500);
+    setPrivateFinancial('bob_uid', { creatorAvailableEarningsCents: 500, creatorReservedEarningsCents: 3000 });
+    store.set('withdrawalRequests/wd_open', {
+      id: 'wd_open',
+      creatorUid: 'bob_uid',
       amountUsdCents: 3000,
-      payoutMethod: 'bank_transfer',
-      payoutDestination: 'PK36HABB0001234567890',
-      idempotencyKey: 'wd_open_cancel_1',
+      status: expected.before,
     });
-    expect(wd.status).toBe(200);
-    // Bob now has 500c available ($5) and 3000c reserved ($30) in pending_review withdrawal
-    expect(getFinancial('bob_uid')?.creatorAvailableEarningsCents).toBe(500);
-    expect(getFinancial('bob_uid')?.creatorReservedEarningsCents).toBe(3000);
 
-    // Chargeback hits $15 (1500c): consumes 500c available, auto-rejects 3000c withdrawal, seizes 1000c, returns 2000c surplus to available, 0 debt!
+    // Chargeback hits $15 (1500c): consumes 500c available, then takes the other 1000c from the reserved withdrawal
     const cb = await sendStripeWebhook({
       eventId: 'evt_wd_wf_cb',
       eventType: 'payment_reversed',
@@ -567,10 +571,13 @@ describe('NixTalk Diamond Economy — Hardening, Webhook Anti-Spoofing & Reconci
     });
     expect(cb.status).toBe(200);
     expect(cb.json.reversedCreatorCents).toBe(1500);
-    expect(getFinancial('bob_uid')?.creatorReservedEarningsCents).toBe(0);
-    expect(getFinancial('bob_uid')?.creatorAvailableEarningsCents).toBe(2000);
-    expect(getFinancial('bob_uid')?.creatorRecoveryDebtCents || 0).toBe(0);
-    expect(store.get(`withdrawalRequests/${wd.json.withdrawal.id}`)?.status).toBe('rejected');
+    expect(getFinancial('bob_uid')?.creatorReservedEarningsCents).toBe(expected.reserved);
+    expect(getFinancial('bob_uid')?.creatorAvailableEarningsCents).toBe(expected.available);
+    expect(getFinancial('bob_uid')?.creatorRecoveryDebtCents || 0).toBe(expected.debt);
+    expect(getFinancial('bob_uid')?.creatorPaidEarningsCents || 0).toBe(0);
+    const request = store.get('withdrawalRequests/wd_open');
+    expect(request?.status).toBe(expected.after);
+    expect([request?.paidAt, request?.externalPayoutRef]).toEqual([undefined, undefined]);
   });
 
   test('4. Paginated >200 Gift Chargeback Claws Back All 205 Gifts & Sub-Cent MicroCents', async () => {

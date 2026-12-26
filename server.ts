@@ -7175,6 +7175,13 @@ Rules:
     withLock: withRewardLock,
     enforceRateLimit,
     isAdminPermissionDenied,
+    fetchUserPrestigeDocRest: async (uid, idToken) => {
+      const snap = await fetchFirestoreDocWithFallback(`users/${uid}`, idToken);
+      return snap.exists ? snap.data : null;
+    },
+    patchUserPrestigeSettingsRest: async (uid, idToken, prestigeSettings) => {
+      await patchFirestoreDocRest(`users/${uid}`, { prestigeSettings }, idToken);
+    },
     paymentWebhookSecrets: options.paymentWebhookSecrets,
     isProduction,
   });

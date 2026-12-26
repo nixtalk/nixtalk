@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Award,
   CheckCircle2,
   Coins,
   Crown,
@@ -11,18 +10,15 @@ import {
   Shield,
   ShoppingBag,
   Sparkles,
-  TrendingUp,
   AlertCircle,
 } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { CreatorReadOnlyFallback } from './CreatorReadOnlyFallback';
+import { RewardProgressCards } from './RewardProgressCards';
+import { WalletOverviewCards } from './WalletOverviewCards';
 import {
   applyForCreatorMonetization,
-  cancelCreatorWithdrawal,
-  claimGrowthCampaign,
-  claimMonthlyReward,
-  claimWeeklyReward,
   createPackageCheckout,
   createSandboxCheckoutOrder,
   fetchCreatorStudioSummary,
@@ -31,23 +27,28 @@ import {
   fetchPaymentAdapters,
   fetchSandboxOrders,
   generateClientIdempotencyKey,
-  requestCreatorWithdrawal,
   simulateSandboxPaymentWebhook,
   updatePrestigeDisplaySettings,
   type CreatorStudioSummaryResponse,
   type EconomyLedgerResponse,
 } from '../../lib/economyService';
-import { claimDailyActivityReward } from '../../lib/rewardService';
 import { auth } from '../../lib/firebase';
 import {
+  fetchReadOnlyCreatorStudioSummary,
   fetchReadOnlyEconomyLedger,
   fetchReadOnlyEconomySummary,
 } from '../../lib/economyReadOnlyFallback';
+import {
+  isLedgerAvailable,
+  isSourceAvailable,
+  listUnavailableSources,
+} from '../../lib/readOnlyAvailability';
 import type {
   CurrencyCode,
   EconomySummaryResponse,
   PaymentAdapterInfo,
   PaymentProviderId,
+  ReadOnlyCreatorStudioSummary,
   SandboxOrderRecord,
   SandboxSimulationResult,
   SandboxSimulationScenario,
@@ -82,6 +83,9 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
   const [summary, setSummary] = useState<EconomySummaryResponse | null>(null);
   const [ledger, setLedger] = useState<EconomyLedgerResponse | null>(null);
   const [creatorStudio, setCreatorStudio] = useState<CreatorStudioSummaryResponse | null>(null);
+  const [readOnlyCreatorStudio, setReadOnlyCreatorStudio] =
+    useState<ReadOnlyCreatorStudioSummary | null>(null);
+  const [readOnlyCreatorLoading, setReadOnlyCreatorLoading] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
@@ -104,16 +108,11 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
   const [payoutAccountSummary, setPayoutAccountSummary] = useState<string>('');
   const [termsAccepted, setTermsAccepted] = useState<boolean>(false);
 
-  // Withdrawal Form
-  const [wdCurrency, setWdCurrency] = useState<CurrencyCode>('PKR');
-  const [wdUsdDollars, setWdUsdDollars] = useState<string>('36');
-  const [wdMethod, setWdMethod] = useState<string>('bank_transfer');
-  const [wdDestination, setWdDestination] = useState<string>('');
-
   const loadSummary = async () => {
     setLoading(true);
     setError(null);
     setIsReadOnlyFallback(false);
+    setReadOnlyCreatorStudio(null);
     try {
       const s = await fetchEconomySummary();
       setSummary(s);
@@ -142,14 +141,15 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
     setNotice(null);
     setError(null);
     setIsReadOnlyFallback(false);
+    setReadOnlyCreatorStudio(null);
     setLastSandboxResult(null);
     void loadSummary();
   }, [isOpen, initialTab]);
 
   useEffect(() => {
     if (!isOpen) return;
+    const uid = auth.currentUser?.uid;
     if ((activeTab === 'ledgers' || activeTab === 'wallet' || activeTab === 'rewards' || activeTab === 'packages') && !ledger) {
-      const uid = auth.currentUser?.uid;
       if (isReadOnlyFallback && uid && uid !== 'user_current') {
         fetchReadOnlyEconomyLedger(uid).then(setLedger).catch(() => {});
       } else {
@@ -162,8 +162,29 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
           });
       }
     }
-    if (activeTab === 'creator' && !creatorStudio && !isReadOnlyFallback) {
-      fetchCreatorStudioSummary().then(setCreatorStudio).catch(() => {});
+    if (activeTab === 'creator') {
+      if (isReadOnlyFallback) {
+        if (!readOnlyCreatorStudio && !readOnlyCreatorLoading && uid && uid !== 'user_current') {
+          setReadOnlyCreatorLoading(true);
+          fetchReadOnlyCreatorStudioSummary(uid)
+            .then(setReadOnlyCreatorStudio)
+            .catch(() => {})
+            .finally(() => setReadOnlyCreatorLoading(false));
+        }
+      } else if (!creatorStudio) {
+        fetchCreatorStudioSummary()
+          .then(setCreatorStudio)
+          .catch((err: any) => {
+            if (err?.code === 'firestore_permission_denied' && uid && uid !== 'user_current') {
+              setIsReadOnlyFallback(true);
+              setReadOnlyCreatorLoading(true);
+              fetchReadOnlyCreatorStudioSummary(uid)
+                .then(setReadOnlyCreatorStudio)
+                .catch(() => {})
+                .finally(() => setReadOnlyCreatorLoading(false));
+            }
+          });
+      }
     }
     if (activeTab === 'packages' && adapters.length === 0 && !isReadOnlyFallback) {
       fetchPaymentAdapters()
@@ -176,7 +197,16 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
         })
         .catch(() => {});
     }
-  }, [isOpen, activeTab, ledger, creatorStudio, adapters.length, isReadOnlyFallback]);
+  }, [
+    isOpen,
+    activeTab,
+    ledger,
+    creatorStudio,
+    readOnlyCreatorStudio,
+    readOnlyCreatorLoading,
+    adapters.length,
+    isReadOnlyFallback,
+  ]);
 
   const formatEconomyTimestamp = (val: any): string => {
     if (!val) return '';
@@ -273,7 +303,8 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
     field: 'showHolderBadge' | 'showVipBadge' | 'showCreatorBadge' | 'showVerifiedBadge',
     val: boolean
   ) => {
-    if (!summary || blockIfReadOnly()) return;
+    if (!summary) return;
+    setError(null);
     try {
       const res = await updatePrestigeDisplaySettings({ [field]: val });
       setSummary({
@@ -314,35 +345,9 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
     }
   };
 
-  const handleWithdrawalSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const usdCents = Math.round(Number(wdUsdDollars || 0) * 100);
-    if (blockIfReadOnly()) return;
-    setActionBusy('wd_submit');
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await requestCreatorWithdrawal({
-        currency: wdCurrency,
-        amountUsdCents: usdCents,
-        payoutMethod: wdMethod,
-        payoutDestination: wdDestination,
-        idempotencyKey: generateClientIdempotencyKey('wd'),
-      });
-      setNotice(
-        `Withdrawal request submitted (${res.withdrawal.id.slice(0, 8)}). Funds reserved pending payout review.`
-      );
-      setWdDestination('');
-      const fresh = await fetchCreatorStudioSummary();
-      setCreatorStudio(fresh);
-      await loadSummary();
-      onProfileRefreshRequested?.();
-    } catch (err: any) {
-      setError(err?.message || 'Withdrawal request failed.');
-    } finally {
-      setActionBusy(null);
-    }
-  };
+  const unavailableSources = listUnavailableSources(summary?.readOnlyAvailability);
+  const tiersKnown = isSourceAvailable(summary?.readOnlyAvailability, 'prestigeTierAvailable');
+  const badgeSettingsKnown = isSourceAvailable(summary?.readOnlyAvailability, 'userDocAvailable');
 
   const tabs: Array<{ id: EconomyHubTab; label: string; icon: any }> = [
     { id: 'wallet', label: 'Wallet', icon: Gem },
@@ -388,7 +393,12 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
           <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              <strong>Read-only mode:</strong> Showing your permitted Wallet, VIP/Holder tiers, and ledger history from Firestore. Server-side actions (reward claims, purchases, badge updates, creator payouts, and admin controls) remain disabled on Starter Tier because server IAM access is unavailable.
+              <strong>Read-only mode:</strong> Showing your permitted Wallet, VIP/Holder tiers, rewards progress, Creator records, and ledger history from Firestore. Financial and admin actions (reward claims, purchases, creator applications, payouts, and admin controls) remain disabled on Starter Tier because server IAM access is unavailable, while badge visibility settings continue to save safely.
+              {unavailableSources.length > 0 && (
+                <span className="block mt-1">
+                  <strong>Could not be loaded:</strong> {unavailableSources.join(', ')}.
+                </span>
+              )}
             </span>
           </div>
         )}
@@ -415,88 +425,7 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
             {/* 1. WALLET OVERVIEW */}
             {activeTab === 'wallet' && (
               <div className="space-y-4">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <div className="p-3.5 rounded-2xl bg-[#F5F3FF] dark:bg-[#221B54] border border-[#7655F6]/25">
-                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-300">
-                      Total Spendable
-                    </div>
-                    <div className="text-xl font-bold text-[#7655F6] dark:text-[#a085ff] tabular-nums mt-0.5">
-                      {summary.wallet.spendableDiamondBalance.toLocaleString()} 💎
-                    </div>
-                  </div>
-                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363]">
-                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      Purchased 💎
-                    </div>
-                    <div className="text-xl font-bold text-[#25213D] dark:text-white tabular-nums mt-0.5">
-                      {summary.wallet.purchasedDiamondsBalance.toLocaleString()}
-                    </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">VIP + Holder + Creator share</div>
-                  </div>
-                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363]">
-                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      Reward 💎
-                    </div>
-                    <div className="text-xl font-bold text-[#24C58A] tabular-nums mt-0.5">
-                      {summary.wallet.rewardDiamondsBalance.toLocaleString()}
-                    </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">Daily / Streak / Growth</div>
-                  </div>
-                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363]">
-                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      Creator Cash
-                    </div>
-                    <div className="text-xl font-bold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
-                      ${(summary.wallet.creatorEarnings.availableCents / 100).toFixed(2)}
-                    </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">
-                      {summary.wallet.creatorStatus === 'approved' ? 'Available payout balance' : 'Apply in Creator tab'}
-                    </div>
-                  </div>
-                </div>
-
-                {summary.wallet.legacyDiamondsBalance > 0 && (
-                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-xs flex items-center justify-between">
-                    <span className="text-slate-600 dark:text-slate-300">
-                      Pre-migration Legacy Balance (spendable for gifts)
-                    </span>
-                    <span className="font-bold tabular-nums text-[#25213D] dark:text-white">
-                      {summary.wallet.legacyDiamondsBalance.toLocaleString()} 💎
-                    </span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="p-4 rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-[#25213D] dark:text-white flex items-center gap-1.5">
-                        <Award className="w-4 h-4 text-[#7655F6]" />
-                        {summary.wallet.holderLevelName}
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        Effective: {summary.wallet.holderEffectiveBalance.toLocaleString()} 💎
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Based on your Purchased Diamonds balance ({summary.holderPolicy.calculationMethod.replace(/_/g, ' ')}). Reward Diamonds do not grant Holder Level.
-                    </p>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-[#25213D] dark:text-white flex items-center gap-1.5">
-                        <Crown className="w-4 h-4 text-amber-500" />
-                        {summary.wallet.vipTierName === 'None' ? 'No VIP Tier Yet' : summary.wallet.vipTierName}
-                      </span>
-                      <span className="text-[11px] text-slate-500 tabular-nums">
-                        Spent: {summary.wallet.lifetimeEligibleSpent.toLocaleString()} 💎
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Permanent once earned through Purchased Diamond spending.
-                    </p>
-                  </div>
-                </div>
+                <WalletOverviewCards summary={summary} />
 
                 <div className="flex flex-wrap gap-2">
                   <Button variant="primary" size="sm" onClick={() => setActiveTab('rewards')}>
@@ -539,8 +468,16 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                         View all
                       </button>
                     </div>
+                    {(!isLedgerAvailable(ledger, 'purchasedLedger') ||
+                      !isLedgerAvailable(ledger, 'rewardLedger')) && (
+                      <p className="text-slate-500">Some recent transactions could not be loaded.</p>
+                    )}
                     {ledger.purchasedLedger.length === 0 && ledger.rewardLedger.length === 0 && ledger.giftHistory.length === 0 ? (
-                      <p className="text-slate-500">No recent Diamond transactions yet.</p>
+                      isLedgerAvailable(ledger, 'purchasedLedger') &&
+                      isLedgerAvailable(ledger, 'rewardLedger') &&
+                      isLedgerAvailable(ledger, 'giftHistory') && (
+                        <p className="text-slate-500">No recent Diamond transactions yet.</p>
+                      )
                     ) : (
                       <div className="space-y-1.5">
                         {[
@@ -576,133 +513,11 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
             {/* 2. REWARDS & GROWTH CAMPAIGNS */}
             {activeTab === 'rewards' && (
               <div className="space-y-4 text-xs">
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
-                  <span>
-                    Server UTC Day: <strong className="text-[#25213D] dark:text-white">{summary.rewards.dayId}</strong> · Cap resets daily at 00:00 UTC
-                  </span>
-                  <span>
-                    Daily cap: {summary.rewards.dailyClaimed ? 'Claimed' : `${summary.rewards.dailyRewardDiamonds} 💎 available`} · Followers: {summary.rewards.followersCount}
-                  </span>
-                </div>
-                {/* Daily / Weekly / Monthly Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2.5 flex flex-col justify-between">
-                    <div>
-                      <div className="font-bold text-sm text-[#25213D] dark:text-white">
-                        Daily Practice
-                      </div>
-                      <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-                        {summary.rewards.dailyActiveMinutes} / {summary.rewards.dailyRequiredMinutes} active mins today
-                      </p>
-                      <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-[#2B2363] mt-2 overflow-hidden">
-                        <div
-                          className="h-full bg-[#24C58A]"
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              Math.round(
-                                (summary.rewards.dailyActiveMinutes /
-                                  Math.max(1, summary.rewards.dailyRequiredMinutes)) *
-                                  100
-                              )
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      isLoading={actionBusy === 'daily'}
-                      disabled={summary.rewards.dailyClaimed || !summary.rewards.dailyEligible}
-                      onClick={() => handleRewardAction('daily', claimDailyActivityReward)}
-                    >
-                      {summary.rewards.dailyClaimed
-                        ? 'Claimed Today'
-                        : `Claim +${summary.rewards.dailyRewardDiamonds} 💎`}
-                    </Button>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2.5 flex flex-col justify-between">
-                    <div>
-                      <div className="font-bold text-sm text-[#25213D] dark:text-white">
-                        7-Day Streak Bonus
-                      </div>
-                      <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-                        {summary.rewards.consecutiveStreakDays} / {summary.rewards.weeklyConsecutiveDaysRequired} consecutive qualifying days
-                        {summary.rewards.consecutiveStreakDays === 0 ? ' (New streak cycle)' : ''}
-                      </p>
-                    </div>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      isLoading={actionBusy === 'weekly'}
-                      disabled={
-                        summary.rewards.weeklyClaimedForCurrentStreak || !summary.rewards.weeklyEligible
-                      }
-                      onClick={() => handleRewardAction('weekly', claimWeeklyReward)}
-                    >
-                      {summary.rewards.weeklyClaimedForCurrentStreak
-                        ? 'Streak Claimed (Cycle Complete)'
-                        : `Claim +${summary.rewards.weeklyRewardDiamonds} 💎`}
-                    </Button>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2.5 flex flex-col justify-between">
-                    <div>
-                      <div className="font-bold text-sm text-[#25213D] dark:text-white">
-                        Monthly Engagement
-                      </div>
-                      <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-                        {summary.rewards.monthlyQualifyingDays} / {summary.rewards.monthlyQualifyingDaysRequired} days in {summary.rewards.monthId}
-                      </p>
-                    </div>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      isLoading={actionBusy === 'monthly'}
-                      disabled={summary.rewards.monthlyClaimed || !summary.rewards.monthlyEligible}
-                      onClick={() => handleRewardAction('monthly', claimMonthlyReward)}
-                    >
-                      {summary.rewards.monthlyClaimed
-                        ? 'Claimed This Month'
-                        : `Claim +${summary.rewards.monthlyRewardDiamonds} 💎`}
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Growth Campaigns */}
-                <div className="space-y-2">
-                  <div className="font-bold text-[#25213D] dark:text-white flex items-center gap-1.5">
-                    <TrendingUp className="w-4 h-4 text-[#7655F6]" /> Growth &amp; Follower Campaigns
-                  </div>
-                  <div className="divide-y divide-slate-100 dark:divide-[#2B2363] rounded-2xl border border-slate-200 dark:border-[#2B2363]">
-                    {summary.campaigns.map(c => {
-                      const claimed = summary.rewards.claimedCampaignIds.includes(c.id);
-                      return (
-                        <div key={c.id} className="p-3.5 flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="font-semibold text-[#25213D] dark:text-white">
-                              {c.title}
-                            </div>
-                            <div className="text-slate-500 dark:text-slate-400">
-                              {c.description}
-                            </div>
-                          </div>
-                          <Button
-                            variant={claimed ? 'ghost' : 'outline'}
-                            size="sm"
-                            isLoading={actionBusy === c.id}
-                            disabled={claimed}
-                            onClick={() => handleRewardAction(c.id, () => claimGrowthCampaign(c.id))}
-                          >
-                            {claimed ? 'Claimed' : `+${c.rewardDiamonds} 💎`}
-                          </Button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                <RewardProgressCards
+                  summary={summary}
+                  actionBusy={actionBusy}
+                  onRewardAction={handleRewardAction}
+                />
 
                 {ledger && ledger.rewardLedger.length > 0 && (
                   <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2">
@@ -951,21 +766,31 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                         <span>{opt.label}</span>
                         <input
                           type="checkbox"
-                          checked={summary.wallet.prestigeSettings[opt.key] !== false}
+                          checked={badgeSettingsKnown && summary.wallet.prestigeSettings[opt.key] !== false}
+                          disabled={!badgeSettingsKnown}
                           onChange={e => handleTogglePrestige(opt.key, e.target.checked)}
                           className="accent-[#7655F6]"
                         />
                       </label>
                     ))}
                   </div>
+                  {!badgeSettingsKnown && (
+                    <p className="text-slate-500">Your saved badge settings are unavailable right now.</p>
+                  )}
                 </div>
+
+                {!tiersKnown && (
+                  <p className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200">
+                    Your current Holder and VIP progress is unavailable. The levels below show requirements only.
+                  </p>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-2">
                     <div className="font-bold text-[#25213D] dark:text-white">
                       Holder Levels (Purchased Balance)
                     </div>
-                    {summary.wallet.nextHolderLevel && (
+                    {tiersKnown && summary.wallet.nextHolderLevel && (
                       <div className="p-3 rounded-xl bg-[#F5F3FF] dark:bg-[#221B54] border border-[#7655F6]/25 space-y-1.5">
                         <div className="flex justify-between text-[11px] font-semibold">
                           <span>Next: {summary.wallet.nextHolderLevel.name}</span>
@@ -991,7 +816,7 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                       </div>
                     )}
                     {summary.holderPolicy.levels.map(lvl => {
-                      const reached = summary.wallet.holderLevel >= lvl.level;
+                      const reached = tiersKnown && summary.wallet.holderLevel >= lvl.level;
                       return (
                         <div
                           key={lvl.id}
@@ -1019,7 +844,7 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                     <div className="font-bold text-[#25213D] dark:text-white">
                       Lifetime VIP (Cumulative Purchased Spent)
                     </div>
-                    {summary.wallet.nextVipTier && (
+                    {tiersKnown && summary.wallet.nextVipTier && (
                       <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-1.5">
                         <div className="flex justify-between text-[11px] font-semibold">
                           <span>Next: {summary.wallet.nextVipTier.name}</span>
@@ -1048,7 +873,7 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                       const currentRank =
                         summary.vipPolicy.tiers.find(t => t.id === summary.wallet.vipTier)?.rank || 0;
                       return summary.vipPolicy.tiers.map(tier => {
-                        const reached = currentRank >= tier.rank;
+                        const reached = tiersKnown && currentRank >= tier.rank;
                         return (
                           <div
                             key={tier.id}
@@ -1182,83 +1007,21 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                         </Button>
                       </form>
                     ) : (
-                      <form
-                        onSubmit={handleWithdrawalSubmit}
-                        className="p-4 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-3"
-                      >
-                        <div className="font-bold text-sm text-[#25213D] dark:text-white">
-                          Request Withdrawal
-                        </div>
+                      <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-3">
+                        <div className="font-bold text-sm text-[#25213D] dark:text-white">Withdrawals</div>
                         <p className="text-slate-500 dark:text-slate-400">
-                          Minimums: PKR {creatorStudio.creatorPolicy.minWithdrawalPkr.toLocaleString()} (Pakistan) or $
-                          {(creatorStudio.creatorPolicy.minWithdrawalUsdCents / 100).toFixed(2)} USD (International).{' '}
-                          {!creatorStudio.creatorPolicy.payoutProvidersConfigured &&
-                            'Automated payout rails are pending configuration; requests undergo manual review.'}
+                          Withdrawals are currently unavailable. Your earnings and past requests stay on record.
                         </p>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <select
-                            value={wdCurrency}
-                            onChange={e => setWdCurrency(e.target.value as CurrencyCode)}
-                            className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363]"
-                          >
-                            <option value="PKR">PKR</option>
-                            <option value="USD">USD</option>
-                          </select>
-                          <input
-                            type="number"
-                            step="1"
-                            min={1}
-                            placeholder="USD equivalent ($)"
-                            value={wdUsdDollars}
-                            onChange={e => setWdUsdDollars(e.target.value)}
-                            className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363]"
-                          />
-                          <input
-                            type="text"
-                            placeholder="Destination (IBAN / Wallet)"
-                            value={wdDestination}
-                            onChange={e => setWdDestination(e.target.value)}
-                            required
-                            className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363]"
-                          />
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <select
-                            value={wdMethod}
-                            onChange={e => setWdMethod(e.target.value)}
-                            className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363]"
-                          >
-                            <option value="bank_transfer">Bank Transfer</option>
-                            <option value="payoneer">Payoneer</option>
-                            <option value="jazzcash">JazzCash</option>
-                            <option value="easypaisa">EasyPaisa</option>
-                          </select>
-                          <Button type="submit" variant="primary" size="sm" isLoading={actionBusy === 'wd_submit'}>
-                            Submit Withdrawal
-                          </Button>
-                        </div>
-
                         {creatorStudio.withdrawals.length > 0 && (
                           <div className="pt-2 border-t border-slate-200 dark:border-[#2B2363] space-y-1.5">
                             {creatorStudio.withdrawals.slice(0, 5).map(w => (
-                              <div key={w.id} className="flex items-center justify-between gap-2">
-                                <span>
-                                  {w.currency} {w.amountLocal} ({w.status.replace('_', ' ')})
-                                </span>
-                                {w.status === 'pending_review' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRewardAction(w.id, () => cancelCreatorWithdrawal(w.id))}
-                                    className="text-rose-500 font-semibold hover:underline cursor-pointer"
-                                  >
-                                    Cancel
-                                  </button>
-                                )}
+                              <div key={w.id}>
+                                {w.currency} {w.amountLocal} ({w.status.replace('_', ' ')})
                               </div>
                             ))}
                           </div>
                         )}
-                      </form>
+                      </div>
                     )}
                     {(creatorStudio.creatorEarnings.reversedCents > 0 ||
                       (creatorStudio.creatorEarnings.recoveryDebtCents || 0) > 0) && (
@@ -1303,6 +1066,9 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                   <CreatorReadOnlyFallback
                     creatorStatus={summary.wallet.creatorStatus}
                     creatorEarnings={summary.wallet.creatorEarnings}
+                    readOnlyAvailability={summary.readOnlyAvailability}
+                    readOnlyStudio={readOnlyCreatorStudio}
+                    studioLoading={readOnlyCreatorLoading}
                   />
                 ) : (
                   <div className="py-8 flex items-center justify-center">
@@ -1350,7 +1116,11 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                           <Coins className="w-3.5 h-3.5 text-[#7655F6]" /> Purchased Diamond Ledger
                         </div>
                         {ledger.purchasedLedger.length === 0 ? (
-                          <p className="text-slate-500">No purchased Diamond entries yet.</p>
+                          <p className="text-slate-500">
+                            {isLedgerAvailable(ledger, 'purchasedLedger')
+                              ? 'No purchased Diamond entries yet.'
+                              : 'Purchased Diamond history is unavailable.'}
+                          </p>
                         ) : (
                           ledger.purchasedLedger.slice(0, 20).map(e => (
                             <div key={e.id} className="space-y-0.5 border-b border-slate-200/50 dark:border-[#2B2363] pb-1.5">
@@ -1376,7 +1146,11 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                           <Flame className="w-3.5 h-3.5 text-[#24C58A]" /> Reward Diamond Ledger
                         </div>
                         {ledger.rewardLedger.length === 0 ? (
-                          <p className="text-slate-500">No reward Diamond entries yet.</p>
+                          <p className="text-slate-500">
+                            {isLedgerAvailable(ledger, 'rewardLedger')
+                              ? 'No reward Diamond entries yet.'
+                              : 'Reward Diamond history is unavailable.'}
+                          </p>
                         ) : (
                           ledger.rewardLedger.slice(0, 20).map(e => (
                             <div key={e.id} className="space-y-0.5 border-b border-slate-200/50 dark:border-[#2B2363] pb-1.5">
@@ -1400,7 +1174,11 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                       <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2">
                         <div className="font-bold text-[#25213D] dark:text-white">Purchase History</div>
                         {ledger.orders.length === 0 ? (
-                          <p className="text-slate-500">No Diamond purchase orders yet.</p>
+                          <p className="text-slate-500">
+                            {isLedgerAvailable(ledger, 'orders')
+                              ? 'No Diamond purchase orders yet.'
+                              : 'Purchase history is unavailable.'}
+                          </p>
                         ) : (
                           ledger.orders.slice(0, 20).map(o => (
                             <div key={o.id} className="space-y-0.5 border-b border-slate-200/50 dark:border-[#2B2363] pb-1.5">
@@ -1427,8 +1205,17 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                         <div className="font-bold text-[#25213D] dark:text-white">
                           {historyFilter === 'withdrawals' ? 'Withdrawals' : historyFilter === 'creator' ? 'Creator Earnings' : 'Creator Earnings & Withdrawals'}
                         </div>
+                        {historyFilter !== 'withdrawals' && !isLedgerAvailable(ledger, 'creatorLedger') && (
+                          <p className="text-slate-500">Creator earnings history is unavailable.</p>
+                        )}
+                        {historyFilter !== 'creator' && !isLedgerAvailable(ledger, 'withdrawals') && (
+                          <p className="text-slate-500">Withdrawal history is unavailable.</p>
+                        )}
                         {ledger.creatorLedger.length === 0 && ledger.withdrawals.length === 0 ? (
-                          <p className="text-slate-500">No creator earnings or withdrawals yet.</p>
+                          isLedgerAvailable(ledger, 'creatorLedger') &&
+                          isLedgerAvailable(ledger, 'withdrawals') && (
+                            <p className="text-slate-500">No creator earnings or withdrawals yet.</p>
+                          )
                         ) : (
                           <div className="space-y-1.5">
                             {(historyFilter === 'all' || historyFilter === 'creator') &&
@@ -1474,7 +1261,11 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                       <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2 sm:col-span-2">
                         <div className="font-bold text-[#25213D] dark:text-white">Gift History</div>
                         {ledger.giftHistory.length === 0 ? (
-                          <p className="text-slate-500">No gifts sent or received yet.</p>
+                          <p className="text-slate-500">
+                            {isLedgerAvailable(ledger, 'giftHistory')
+                              ? 'No gifts sent or received yet.'
+                              : 'Gift history is unavailable.'}
+                          </p>
                         ) : (
                           ledger.giftHistory.slice(0, 20).map((g: any) => {
                             const isSent = g.direction ? g.direction === 'sent' : g.senderUid === summary.wallet.uid;

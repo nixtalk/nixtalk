@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import { Button } from '../common/Button';
 import {
-  actionAdminWithdrawal,
   createAdminPlan,
   fetchAdminCreatorApplications,
   fetchAdminEconomyAnalytics,
@@ -24,7 +23,6 @@ import {
   fetchAdminOrders,
   fetchAdminPlans,
   fetchAdminWithdrawals,
-  revealAdminWithdrawalPayoutDetails,
   reviewAdminCreatorApplication,
   toggleAdminPlanStatus,
   updateAdminEconomyConfig,
@@ -41,7 +39,6 @@ import type {
   PaymentOrder,
   VipTierDefinition,
   WithdrawalRequest,
-  WithdrawalStatus,
 } from '../../types/economy';
 
 interface AdminEconomyPanelProps {
@@ -93,9 +90,6 @@ export const AdminEconomyPanel: React.FC<AdminEconomyPanelProps> = ({ onConfigUp
   const [minWithdrawPkr, setMinWithdrawPkr] = useState<number>(10000);
   const [minWithdrawUsdCents, setMinWithdrawUsdCents] = useState<number>(2500);
   const [changeReason, setChangeReason] = useState<string>('Admin configuration update');
-  const [payoutRefsById, setPayoutRefsById] = useState<Record<string, string>>({});
-  const [revealedPayoutsById, setRevealedPayoutsById] = useState<Record<string, string>>({});
-  const [revealingId, setRevealingId] = useState<string | null>(null);
 
   const loadAll = async () => {
     setLoading(true);
@@ -208,47 +202,6 @@ export const AdminEconomyPanel: React.FC<AdminEconomyPanelProps> = ({ onConfigUp
       onConfigUpdated?.();
     } catch (err: any) {
       setError(err?.message || 'Could not update application.');
-    }
-  };
-
-  const handleRevealPayout = async (withdrawalId: string) => {
-    setError(null);
-    setRevealingId(withdrawalId);
-    try {
-      const res = await revealAdminWithdrawalPayoutDetails(withdrawalId);
-      setRevealedPayoutsById(prev => ({ ...prev, [withdrawalId]: res.payoutDestination }));
-      setNotice(`Audited payout destination revealed for ${withdrawalId.slice(0, 8)}.`);
-    } catch (err: any) {
-      setError(err?.message || 'Could not reveal payout details.');
-    } finally {
-      setRevealingId(null);
-    }
-  };
-
-  const handleWithdrawalAction = async (withdrawalId: string, nextStatus: WithdrawalStatus) => {
-    setError(null);
-    const refVal = (payoutRefsById[withdrawalId] || '').trim();
-    if (nextStatus === 'paid' && !refVal) {
-      setError('Enter the external bank/payment transaction reference before marking a withdrawal as paid.');
-      return;
-    }
-    try {
-      await actionAdminWithdrawal(
-        withdrawalId,
-        nextStatus,
-        `Status transitioned to ${nextStatus}`,
-        nextStatus === 'paid' ? refVal : undefined
-      );
-      setNotice(`Withdrawal ${withdrawalId.slice(0, 8)} moved to ${nextStatus}.`);
-      setRevealedPayoutsById(prev => {
-        const next = { ...prev };
-        delete next[withdrawalId];
-        return next;
-      });
-      await loadAll();
-      onConfigUpdated?.();
-    } catch (err: any) {
-      setError(err?.message || 'Could not transition withdrawal status.');
     }
   };
 
@@ -1014,92 +967,27 @@ export const AdminEconomyPanel: React.FC<AdminEconomyPanelProps> = ({ onConfigUp
       {/* 4. Withdrawal Requests Queue */}
       {section === 'withdrawals' && (
         <div className="space-y-2.5 max-h-72 overflow-y-auto">
+          <p className="text-xs text-amber-700 dark:text-amber-300">
+            Creator withdrawals are disabled. Past requests are shown for review only and cannot be changed.
+          </p>
           {withdrawals.length === 0 ? (
             <p className="text-xs text-slate-500 py-6 text-center">No withdrawal requests found.</p>
           ) : (
-            withdrawals.map(wd => {
-              const revealed = revealedPayoutsById[wd.id];
-              return (
-                <div
-                  key={wd.id}
-                  className="p-3 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="font-bold text-[#25213D] dark:text-white">
-                        {wd.creatorName} · ${(wd.amountUsdCents / 100).toFixed(2)} ({wd.currency} {wd.amountLocal})
-                      </div>
-                      <div className="text-slate-500 dark:text-slate-400">
-                        {wd.payoutMethod} ({wd.payoutDestinationMasked}) · Status:{' '}
-                        <span className="font-semibold capitalize">{wd.status.replace('_', ' ')}</span>
-                        {wd.externalPayoutRef ? ` · Ref: ${wd.externalPayoutRef}` : ''}
-                      </div>
-                      {revealed && (
-                        <div className="mt-1 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-800 dark:text-amber-200 font-mono text-[11px] break-all">
-                          Destination: {revealed}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {wd.hasEncryptedDestination && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          isLoading={revealingId === wd.id}
-                          onClick={() => {
-                            if (revealed) {
-                              setRevealedPayoutsById(prev => {
-                                const next = { ...prev };
-                                delete next[wd.id];
-                                return next;
-                              });
-                            } else {
-                              void handleRevealPayout(wd.id);
-                            }
-                          }}
-                        >
-                          {revealed ? 'Hide Details' : 'Reveal Details'}
-                        </Button>
-                      )}
-                      {wd.status === 'pending_review' && (
-                        <>
-                          <Button variant="primary" size="sm" onClick={() => handleWithdrawalAction(wd.id, 'approved')}>
-                            Approve
-                          </Button>
-                          <Button variant="outline" size="sm" onClick={() => handleWithdrawalAction(wd.id, 'rejected')}>
-                            Reject
-                          </Button>
-                        </>
-                      )}
-                      {(wd.status === 'approved' || wd.status === 'processing') && (
-                        <>
-                          <input
-                            type="text"
-                            placeholder="External payout ref"
-                            value={payoutRefsById[wd.id] || ''}
-                            onChange={e =>
-                              setPayoutRefsById(prev => ({ ...prev, [wd.id]: e.target.value }))
-                            }
-                            className="min-h-[32px] px-2.5 rounded-lg bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] text-xs"
-                          />
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            disabled={!(payoutRefsById[wd.id] || '').trim()}
-                            onClick={() => handleWithdrawalAction(wd.id, 'paid')}
-                          >
-                            Mark Paid
-                          </Button>
-                          <Button variant="outline" size="sm" onClick={() => handleWithdrawalAction(wd.id, 'failed')}>
-                            Mark Failed
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  </div>
+            withdrawals.map(wd => (
+              <div
+                key={wd.id}
+                className="p-3 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-xs"
+              >
+                <div className="font-bold text-[#25213D] dark:text-white">
+                  {wd.creatorName} · ${(wd.amountUsdCents / 100).toFixed(2)} ({wd.currency} {wd.amountLocal})
                 </div>
-              );
-            })
+                <div className="text-slate-500 dark:text-slate-400">
+                  {wd.payoutMethod} ({wd.payoutDestinationMasked}) · Status:{' '}
+                  <span className="font-semibold capitalize">{wd.status.replace('_', ' ')}</span>
+                  {wd.externalPayoutRef ? ` · Ref: ${wd.externalPayoutRef}` : ''}
+                </div>
+              </div>
+            ))
           )}
         </div>
       )}

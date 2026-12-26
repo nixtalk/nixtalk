@@ -407,7 +407,7 @@ export const DEFAULT_ECONOMY_CONFIG: EconomyConfigDocument = {
     campaignsEnabled: true,
     giftsEnabled: true,
     creatorMonetizationEnabled: true,
-    withdrawalsEnabled: true,
+    withdrawalsEnabled: false, // Locked in server/withdrawalLock.ts; changing this alone has no effect
     vipPrestigeEnabled: true,
   },
   packages: DEFAULT_DIAMOND_PACKAGES,
