@@ -777,7 +777,7 @@ describe('NixTalk Diamond Economy — Full Backend Integration & Security Remedi
     expect(bobSummaryAfterHold.json.wallet.creatorEarnings.availableCents).toBe(25);
   });
 
-  test('6. Creator eligibility, encrypted payouts, audited reveal, external ref enforcement & withdrawal transitions (H4/M3)', async () => {
+  test('6. Creator eligibility, encrypted payouts, and locked withdrawals (H4/M3)', async () => {
     const ineligibleApp = await api('/api/economy/creator/apply', 'token_charlie', 'POST', {
       declaredAge: 17,
       payoutCountry: 'GB',
@@ -830,82 +830,22 @@ describe('NixTalk Diamond Economy — Full Backend Integration & Security Remedi
       creatorPaidEarningsCents: 0,
     });
 
-    const belowMinWd = await api('/api/economy/creator/withdrawals', 'token_bob', 'POST', {
-      currency: 'USD',
-      amountUsdCents: 2000,
-      payoutMethod: 'bank_transfer',
-      payoutDestination: rawIban,
-      idempotencyKey: 'wd_low_1',
+    for (const [currency, payoutMethod] of [['USD', 'bank_transfer'], ['PKR', 'payfast_pk']]) {
+      const blocked = await api('/api/economy/creator/withdrawals', 'token_bob', 'POST', {
+        currency,
+        amountUsdCents: 4000,
+        payoutMethod,
+        payoutDestination: rawIban,
+        idempotencyKey: `wd_locked_${currency}`,
+      });
+      expect([blocked.status, blocked.json.code]).toEqual([403, 'withdrawals_disabled']);
+    }
+    expect([...store.keys()].filter(key => /^(withdrawalRequests|payoutSecrets)\//.test(key))).toEqual([]);
+    expect(getFinancial('bob_uid')).toMatchObject({
+      creatorAvailableEarningsCents: 6000,
+      creatorReservedEarningsCents: 0,
+      creatorPaidEarningsCents: 0,
     });
-    expect(belowMinWd.status).toBe(400);
-    expect(belowMinWd.json.code).toBe('below_minimum_withdrawal');
-
-    const wd1 = await api('/api/economy/creator/withdrawals', 'token_bob', 'POST', {
-      currency: 'USD',
-      amountUsdCents: 3000,
-      payoutMethod: 'bank_transfer',
-      payoutDestination: rawIban,
-      idempotencyKey: 'wd_cancel_1',
-    });
-    expect(wd1.status).toBe(200);
-    expect(getFinancial('bob_uid')?.creatorAvailableEarningsCents).toBe(3000);
-    expect(getFinancial('bob_uid')?.creatorReservedEarningsCents).toBe(3000);
-    // H4: Plaintext destination must NOT sit on withdrawalRequests doc
-    expect(store.get(`withdrawalRequests/${wd1.json.withdrawal.id}`)?.payoutDestination).toBeUndefined();
-    expect(store.get(`payoutSecrets/${wd1.json.withdrawal.id}`)?.payoutDestinationEncrypted?.ciphertext).toBeTruthy();
-
-    const cancelWd1 = await api(`/api/economy/creator/withdrawals/${wd1.json.withdrawal.id}/cancel`, 'token_bob', 'POST', {});
-    expect(cancelWd1.status).toBe(200);
-    expect(getFinancial('bob_uid')?.creatorAvailableEarningsCents).toBe(6000);
-    expect(getFinancial('bob_uid')?.creatorReservedEarningsCents).toBe(0);
-
-    const wd2 = await api('/api/economy/creator/withdrawals', 'token_bob', 'POST', {
-      currency: 'PKR',
-      amountUsdCents: 4000,
-      payoutMethod: 'payfast_pk',
-      payoutDestination: rawIban,
-      idempotencyKey: 'wd_settle_2',
-    });
-    expect(wd2.status).toBe(200);
-    const wd2Id = wd2.json.withdrawal.id;
-
-    // H4: Non-admin cannot reveal payout details; admin reveal decrypts & writes audit log
-    const nonAdminReveal = await api(`/api/economy/admin/withdrawals/${wd2Id}/payout-details`, 'token_alice');
-    expect(nonAdminReveal.status).toBe(403);
-    const adminReveal = await api(`/api/economy/admin/withdrawals/${wd2Id}/payout-details`, 'token_admin');
-    expect(adminReveal.status).toBe(200);
-    expect(adminReveal.json.payoutDestination).toBe(rawIban);
-    const auditActions = Array.from(store.entries())
-      .filter(([k]) => k.startsWith('economyAuditLogs/'))
-      .map(([, v]) => v.action);
-    expect(auditActions).toContain('payout_destination_revealed');
-
-    await api(`/api/economy/admin/withdrawals/${wd2Id}/action`, 'token_admin', 'POST', {
-      nextStatus: 'approved',
-      reviewNote: 'Queued for payout',
-    });
-
-    const unconfiguredProcessing = await api(`/api/economy/admin/withdrawals/${wd2Id}/action`, 'token_admin', 'POST', {
-      nextStatus: 'processing',
-    });
-    expect(unconfiguredProcessing.status).toBe(503);
-    expect(unconfiguredProcessing.json.code).toBe('payout_provider_unconfigured');
-
-    // H4: Paid transition without externalPayoutRef rejected (400)
-    const missingRefPaid = await api(`/api/economy/admin/withdrawals/${wd2Id}/action`, 'token_admin', 'POST', {
-      nextStatus: 'paid',
-    });
-    expect(missingRefPaid.status).toBe(400);
-    expect(missingRefPaid.json.code).toBe('external_payout_ref_required');
-
-    const paidRes = await api(`/api/economy/admin/withdrawals/${wd2Id}/action`, 'token_admin', 'POST', {
-      nextStatus: 'paid',
-      externalPayoutRef: 'MANUAL_BANK_REF_9912',
-    });
-    expect(paidRes.status).toBe(200);
-    expect(getFinancial('bob_uid')?.creatorReservedEarningsCents).toBe(0);
-    expect(getFinancial('bob_uid')?.creatorPaidEarningsCents).toBe(4000);
-    expect(getFinancial('bob_uid')?.creatorAvailableEarningsCents).toBe(2000);
   });
 
   test('7. Admin RBAC, configuration validation/versioning/audit logs, and analytics metrics (M3/H7)', async () => {
@@ -1051,7 +991,7 @@ describe('NixTalk Diamond Economy — Full Backend Integration & Security Remedi
     expect(getFinancial('bob_uid')?.creatorPendingEarningsCents).toBe(0);
     expect(getFinancial('bob_uid')?.creatorReversedEarningsCents).toBe(50);
 
-    // Second scenario: order paid, gift matures after 15 days, creator withdraws/is paid, then chargeback arrives -> creatorRecoveryDebtCents blocks further withdrawals
+    // Second scenario: the creator was paid before withdrawals were locked, then a chargeback arrives -> recovery debt
     store.set('users/charlie_uid', {
       ...store.get('users/charlie_uid'),
       createdAt: Date.UTC(2026, 9, 1),
@@ -1070,7 +1010,7 @@ describe('NixTalk Diamond Economy — Full Backend Integration & Security Remedi
       currency: 'USD',
     });
 
-    // Seed Bob with $10 available + 12x Car gift (6000 Purchased -> 1500c creator pending) -> withdraw $25 after maturation -> paid, then chargeback chk2 -> debt!
+    // Seed Bob with $10 available + 12x Car gift (6000 Purchased -> 1500c creator pending) -> $25 after maturation -> already paid out, then chargeback chk2 -> debt!
     setPrivateFinancial('bob_uid', { creatorAvailableEarningsCents: 1000 });
     const g2 = await api('/api/economy/gifts/send', 'token_charlie', 'POST', {
       recipientUid: 'bob_uid',
@@ -1082,26 +1022,13 @@ describe('NixTalk Diamond Economy — Full Backend Integration & Security Remedi
     expect(g2.status).toBe(200);
     expect(getFinancial('bob_uid')?.creatorPendingEarningsCents).toBe(1500);
 
-    // Mature after 15 days (1500 + 1000 = 2500c = $25.00), withdraw & pay out
+    // Mature after 15 days (1500 + 1000 = 2500c = $25.00), then seed the payout made before the lock
     mockNowMs += 15 * 24 * 60 * 60 * 1000;
-    const wd = await api('/api/economy/creator/withdrawals', 'token_bob', 'POST', {
-      currency: 'USD',
-      amountUsdCents: 2500,
-      payoutMethod: 'bank_transfer',
-      payoutDestination: 'PK36HABB0001234567890',
-      idempotencyKey: 'wd_before_cb',
-    });
-    expect(wd.status).toBe(200);
-    const approveWd = await api(`/api/economy/admin/withdrawals/${wd.json.withdrawal.id}/action`, 'token_admin', 'POST', {
-      nextStatus: 'approved',
-      reviewNote: 'Approved for payout',
-    });
-    expect(approveWd.status).toBe(200);
-    const payWd = await api(`/api/economy/admin/withdrawals/${wd.json.withdrawal.id}/action`, 'token_admin', 'POST', {
-      nextStatus: 'paid',
-      externalPayoutRef: 'WIRE_REF_C2_1',
-    });
-    expect(payWd.status).toBe(200);
+    await api('/api/economy/summary', 'token_bob');
+    expect(getFinancial('bob_uid')?.creatorAvailableEarningsCents).toBe(2500);
+    setPrivateFinancial('bob_uid', { creatorAvailableEarningsCents: 0, creatorPaidEarningsCents: 2500 });
+    const paidRequest = { id: 'wd_paid', creatorUid: 'bob_uid', amountUsdCents: 2500, status: 'paid', externalPayoutRef: 'WIRE_1' };
+    store.set('withdrawalRequests/wd_paid', paidRequest);
     expect(getFinancial('bob_uid')?.creatorAvailableEarningsCents).toBe(0);
     expect(getFinancial('bob_uid')?.creatorPaidEarningsCents).toBe(2500);
 
@@ -1118,7 +1045,10 @@ describe('NixTalk Diamond Economy — Full Backend Integration & Security Remedi
     expect(getFinancial('bob_uid')?.creatorRecoveryDebtCents).toBe(1500);
     expect(getFinancial('bob_uid')?.accountStanding).toBe('review_required');
 
-    // Even if Bob later gets earnings, recovery debt & standing block withdrawals cleanly
+    expect(getFinancial('bob_uid')?.creatorPaidEarningsCents).toBe(2500);
+    expect(store.get('withdrawalRequests/wd_paid')).toEqual(paidRequest);
+
+    // Even if Bob later gets earnings, withdrawals stay locked
     setPrivateFinancial('bob_uid', { creatorAvailableEarningsCents: 5000, accountStanding: 'good' });
     const blockedWd = await api('/api/economy/creator/withdrawals', 'token_bob', 'POST', {
       currency: 'USD',
@@ -1127,8 +1057,8 @@ describe('NixTalk Diamond Economy — Full Backend Integration & Security Remedi
       payoutDestination: 'PK36HABB0001234567890',
       idempotencyKey: 'wd_blocked_by_debt',
     });
-    expect(blockedWd.status).toBe(409);
-    expect(blockedWd.json.code).toBe('payout_blocked_recovery_debt');
+    expect(blockedWd.status).toBe(403);
+    expect(blockedWd.json.code).toBe('withdrawals_disabled');
   });
 
   test('10. C3 Multi-Provider Webhooks (PayFast, JazzCash, EasyPaisa) & strict provider/amount/currency/timestamp checks', async () => {

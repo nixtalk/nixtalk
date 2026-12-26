@@ -1,4 +1,5 @@
 import type express from 'express';
+import { hidePayoutDetails } from './withdrawalLock';
 import {
   buildEconomySummaryForUser,
   claimGrowthCampaignReward,
@@ -194,10 +195,7 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
         creatorLedger,
         giftHistory,
         orders,
-        withdrawals: withdrawals.map((w: any) => {
-          const { payoutDestinationEncrypted: _hidden, ...rest } = w;
-          return rest;
-        }),
+        withdrawals: withdrawals.map(hidePayoutDetails),
       });
     } catch (err) {
       return handleEconomyRouteError(err, res, isAdminPermissionDenied, 'Failed to fetch ledger history.');
@@ -578,10 +576,7 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
         creatorPolicy: summary.creatorPolicy,
         application: appDoc.exists ? appDoc.data() : null,
         earningsHistory,
-        withdrawals: withdrawals.map((w: any) => {
-          const { payoutDestinationEncrypted: _hidden, ...rest } = w;
-          return rest;
-        }),
+        withdrawals: withdrawals.map(hidePayoutDetails),
       });
     } catch (err) {
       return handleEconomyRouteError(err, res, isAdminPermissionDenied, 'Failed to load creator studio.');
@@ -776,10 +771,7 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
         limitCount,
       });
       return res.json({
-        withdrawals: withdrawals.map((w: any) => {
-          const { payoutDestinationEncrypted: _hidden, ...rest } = w;
-          return rest;
-        }),
+        withdrawals: withdrawals.map(hidePayoutDetails),
       });
     } catch (err) {
       return handleEconomyRouteError(err, res, isAdminPermissionDenied, 'Failed to load withdrawals.');

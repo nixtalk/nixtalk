@@ -19,7 +19,6 @@ import { Button } from '../common/Button';
 import { CreatorReadOnlyFallback } from './CreatorReadOnlyFallback';
 import {
   applyForCreatorMonetization,
-  cancelCreatorWithdrawal,
   claimGrowthCampaign,
   claimMonthlyReward,
   claimWeeklyReward,
@@ -31,7 +30,6 @@ import {
   fetchPaymentAdapters,
   fetchSandboxOrders,
   generateClientIdempotencyKey,
-  requestCreatorWithdrawal,
   simulateSandboxPaymentWebhook,
   updatePrestigeDisplaySettings,
   type CreatorStudioSummaryResponse,
@@ -103,12 +101,6 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
   const [payoutCountry, setPayoutCountry] = useState<string>('PK');
   const [payoutAccountSummary, setPayoutAccountSummary] = useState<string>('');
   const [termsAccepted, setTermsAccepted] = useState<boolean>(false);
-
-  // Withdrawal Form
-  const [wdCurrency, setWdCurrency] = useState<CurrencyCode>('PKR');
-  const [wdUsdDollars, setWdUsdDollars] = useState<string>('36');
-  const [wdMethod, setWdMethod] = useState<string>('bank_transfer');
-  const [wdDestination, setWdDestination] = useState<string>('');
 
   const loadSummary = async () => {
     setLoading(true);
@@ -309,36 +301,6 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
       onProfileRefreshRequested?.();
     } catch (err: any) {
       setError(err?.message || 'Creator application failed.');
-    } finally {
-      setActionBusy(null);
-    }
-  };
-
-  const handleWithdrawalSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const usdCents = Math.round(Number(wdUsdDollars || 0) * 100);
-    if (blockIfReadOnly()) return;
-    setActionBusy('wd_submit');
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await requestCreatorWithdrawal({
-        currency: wdCurrency,
-        amountUsdCents: usdCents,
-        payoutMethod: wdMethod,
-        payoutDestination: wdDestination,
-        idempotencyKey: generateClientIdempotencyKey('wd'),
-      });
-      setNotice(
-        `Withdrawal request submitted (${res.withdrawal.id.slice(0, 8)}). Funds reserved pending payout review.`
-      );
-      setWdDestination('');
-      const fresh = await fetchCreatorStudioSummary();
-      setCreatorStudio(fresh);
-      await loadSummary();
-      onProfileRefreshRequested?.();
-    } catch (err: any) {
-      setError(err?.message || 'Withdrawal request failed.');
     } finally {
       setActionBusy(null);
     }
@@ -1182,83 +1144,21 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                         </Button>
                       </form>
                     ) : (
-                      <form
-                        onSubmit={handleWithdrawalSubmit}
-                        className="p-4 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-3"
-                      >
-                        <div className="font-bold text-sm text-[#25213D] dark:text-white">
-                          Request Withdrawal
-                        </div>
+                      <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-3">
+                        <div className="font-bold text-sm text-[#25213D] dark:text-white">Withdrawals</div>
                         <p className="text-slate-500 dark:text-slate-400">
-                          Minimums: PKR {creatorStudio.creatorPolicy.minWithdrawalPkr.toLocaleString()} (Pakistan) or $
-                          {(creatorStudio.creatorPolicy.minWithdrawalUsdCents / 100).toFixed(2)} USD (International).{' '}
-                          {!creatorStudio.creatorPolicy.payoutProvidersConfigured &&
-                            'Automated payout rails are pending configuration; requests undergo manual review.'}
+                          Withdrawals are currently unavailable. Your earnings and past requests stay on record.
                         </p>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <select
-                            value={wdCurrency}
-                            onChange={e => setWdCurrency(e.target.value as CurrencyCode)}
-                            className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363]"
-                          >
-                            <option value="PKR">PKR</option>
-                            <option value="USD">USD</option>
-                          </select>
-                          <input
-                            type="number"
-                            step="1"
-                            min={1}
-                            placeholder="USD equivalent ($)"
-                            value={wdUsdDollars}
-                            onChange={e => setWdUsdDollars(e.target.value)}
-                            className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363]"
-                          />
-                          <input
-                            type="text"
-                            placeholder="Destination (IBAN / Wallet)"
-                            value={wdDestination}
-                            onChange={e => setWdDestination(e.target.value)}
-                            required
-                            className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363]"
-                          />
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <select
-                            value={wdMethod}
-                            onChange={e => setWdMethod(e.target.value)}
-                            className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363]"
-                          >
-                            <option value="bank_transfer">Bank Transfer</option>
-                            <option value="payoneer">Payoneer</option>
-                            <option value="jazzcash">JazzCash</option>
-                            <option value="easypaisa">EasyPaisa</option>
-                          </select>
-                          <Button type="submit" variant="primary" size="sm" isLoading={actionBusy === 'wd_submit'}>
-                            Submit Withdrawal
-                          </Button>
-                        </div>
-
                         {creatorStudio.withdrawals.length > 0 && (
                           <div className="pt-2 border-t border-slate-200 dark:border-[#2B2363] space-y-1.5">
                             {creatorStudio.withdrawals.slice(0, 5).map(w => (
-                              <div key={w.id} className="flex items-center justify-between gap-2">
-                                <span>
-                                  {w.currency} {w.amountLocal} ({w.status.replace('_', ' ')})
-                                </span>
-                                {w.status === 'pending_review' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRewardAction(w.id, () => cancelCreatorWithdrawal(w.id))}
-                                    className="text-rose-500 font-semibold hover:underline cursor-pointer"
-                                  >
-                                    Cancel
-                                  </button>
-                                )}
+                              <div key={w.id}>
+                                {w.currency} {w.amountLocal} ({w.status.replace('_', ' ')})
                               </div>
                             ))}
                           </div>
                         )}
-                      </form>
+                      </div>
                     )}
                     {(creatorStudio.creatorEarnings.reversedCents > 0 ||
                       (creatorStudio.creatorEarnings.recoveryDebtCents || 0) > 0) && (

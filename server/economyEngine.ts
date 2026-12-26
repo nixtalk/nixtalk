@@ -17,6 +17,12 @@ import {
   findThirtyDayPlanById,
 } from '../src/lib/englishAcademyCurriculum';
 import { EXAM_PREP_TRACKS } from '../src/lib/examPrepCurriculum';
+import {
+  assertPatchKeepsWithdrawalsLocked,
+  assertPayoutDetailsVisible,
+  assertWithdrawalsUnlocked,
+  lockWithdrawalSettings,
+} from './withdrawalLock';
 import type {
   CreatorApplication,
   CreatorEarningLedgerEntry,
@@ -334,14 +340,14 @@ export async function isAuthorizedAdmin(
 }
 
 export async function getEffectiveEconomyConfig(db: any): Promise<EconomyConfigDocument> {
-  if (!db) return DEFAULT_ECONOMY_CONFIG;
+  if (!db) return lockWithdrawalSettings(DEFAULT_ECONOMY_CONFIG);
   try {
     const snap = await db.doc('economyConfigs/current').get();
     if (!snap.exists) {
-      return DEFAULT_ECONOMY_CONFIG;
+      return lockWithdrawalSettings(DEFAULT_ECONOMY_CONFIG);
     }
     const raw = snap.data() || {};
-    return {
+    return lockWithdrawalSettings({
       ...DEFAULT_ECONOMY_CONFIG,
       ...raw,
       features: { ...DEFAULT_ECONOMY_CONFIG.features, ...(raw.features || {}) },
@@ -381,9 +387,9 @@ export async function getEffectiveEconomyConfig(db: any): Promise<EconomyConfigD
       restrictedCountries: Array.isArray(raw.restrictedCountries)
         ? raw.restrictedCountries
         : DEFAULT_ECONOMY_CONFIG.restrictedCountries,
-    };
+    });
   } catch {
-    return DEFAULT_ECONOMY_CONFIG;
+    return lockWithdrawalSettings(DEFAULT_ECONOMY_CONFIG);
   }
 }
 
@@ -4140,6 +4146,7 @@ export async function createWithdrawalRequest(params: {
   isProduction?: boolean;
   withLock: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
 }) {
+  assertWithdrawalsUnlocked();
   const {
     db,
     uid,
@@ -4276,6 +4283,7 @@ export async function revealWithdrawalPayoutDestination(params: {
   actorEmail?: string;
   isProduction?: boolean;
 }) {
+  assertPayoutDetailsVisible();
   const { db, withdrawalId, actorUid, actorEmail, isProduction } = params;
   if (!isValidId(withdrawalId)) {
     throw createEconomyError(400, 'Invalid withdrawalId.');
@@ -4334,6 +4342,8 @@ export async function transitionWithdrawalStatus(params: {
   externalPayoutRef?: string;
   withLock: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
 }) {
+  // Reject, cancel and failed are locked too: each one moves reserved earnings back to available.
+  assertWithdrawalsUnlocked();
   const { db, withdrawalId, actorUid, actorEmail, isAdmin, nextStatus, reviewNote, externalPayoutRef, withLock } = params;
   if (!isValidId(withdrawalId)) {
     throw createEconomyError(400, 'Invalid withdrawalId.');
@@ -4465,6 +4475,7 @@ export async function updateEconomyConfiguration(params: {
   withLock: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
 }) {
   const { db, actorUid, actorEmail, patch, reason, withLock } = params;
+  assertPatchKeepsWithdrawalsLocked(patch);
 
   return withLock('economy_config_update', async () => {
     const current = await getEffectiveEconomyConfig(db);

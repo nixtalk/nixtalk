@@ -639,49 +639,16 @@ describe('NixTalk Diamond Economy — Part 1 Completion, Payment Adapters, Sandb
     const availableCents = bobSummary.json.wallet.creatorEarnings.availableCents;
     expect(availableCents).toBe(creatorShare);
 
-    // Step 4: If available >= minimum ($10 / 1000 cents), create -> approve -> mark paid withdrawal
-    const minWdCents = bobSummary.json.creatorPolicy.minWithdrawalUsdCents;
-    if (availableCents >= minWdCents) {
-      const wdCreate = await api(baseUrl, '/api/economy/creator/withdrawals', 'token_bob', 'POST', {
-        currency: 'USD',
-        amountUsdCents: minWdCents,
-        payoutMethod: 'bank_transfer',
-        payoutDestination: 'US-TEST-ROUTING-123456',
-        idempotencyKey: 'wd_reconcile_001',
-      });
-      expect(wdCreate.status).toBe(200);
-      const wdId = wdCreate.json.withdrawal.id;
-
-      const bobReserved = getFinancial('bob_uid')!;
-      expect(bobReserved.creatorAvailableEarningsCents).toBe(availableCents - minWdCents);
-      expect(bobReserved.creatorReservedEarningsCents).toBe(minWdCents);
-
-      const approve = await api(baseUrl, `/api/economy/admin/withdrawals/${wdId}/action`, 'token_admin', 'POST', {
-        nextStatus: 'approved',
-        reviewNote: 'Verified for reconciliation test',
-      });
-      expect(approve.status).toBe(200);
-
-      // Marking paid without externalPayoutRef is rejected
-      const paidNoRef = await api(baseUrl, `/api/economy/admin/withdrawals/${wdId}/action`, 'token_admin', 'POST', {
-        nextStatus: 'paid',
-      });
-      expect(paidNoRef.status).toBe(400);
-
-      const paid = await api(baseUrl, `/api/economy/admin/withdrawals/${wdId}/action`, 'token_admin', 'POST', {
-        nextStatus: 'paid',
-        externalPayoutRef: 'WIRE-RECONCILE-2026-001',
-      });
-      expect(paid.status).toBe(200);
-
-      const bobFinal = getFinancial('bob_uid')!;
-      expect(
-        Number(bobFinal.creatorAvailableEarningsCents || 0) +
-          Number(bobFinal.creatorReservedEarningsCents || 0) +
-          Number(bobFinal.creatorPaidEarningsCents || 0)
-      ).toBe(creatorShare);
-      expect(bobFinal.creatorPaidEarningsCents).toBe(minWdCents);
-    }
+    // Step 4: Withdrawals are locked, so the matured earnings stay exactly where they are
+    const blocked = await api(baseUrl, '/api/economy/creator/withdrawals', 'token_bob', 'POST', {
+      currency: 'USD',
+      amountUsdCents: availableCents,
+      payoutMethod: 'bank_transfer',
+      payoutDestination: 'US-TEST-ROUTING-123456',
+      idempotencyKey: 'wd_reconcile_001',
+    });
+    expect([blocked.status, blocked.json.code]).toEqual([403, 'withdrawals_disabled']);
+    expect(getFinancial('bob_uid')!.creatorAvailableEarningsCents).toBe(creatorShare);
 
     // Step 5: Verify admin analytics snapshot reconciles purchased & gift volume with zero discrepancy
     const analytics = await api(baseUrl, '/api/economy/admin/analytics', 'token_admin');
