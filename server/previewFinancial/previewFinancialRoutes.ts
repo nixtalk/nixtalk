@@ -1,7 +1,10 @@
 import type express from 'express';
+import { AuditTrail, FileAuditStore, wasAudited, type AuditEntry, type AuditFilter } from './auditLog';
 import { loadPreviewFinancialConfig, type PreviewFinancialConfig } from './config';
 import { FinancialDomainService, isAccountKind, type AccountKind, type OperationContext } from './domainService';
 import { FinancialError } from './errors';
+import { firestoreGiftProfiles, GiftSpendingService, isValidId } from './giftSpendingService';
+import { createKeyedLock } from './keyedLock';
 import { BlnkHttpLedgerAdapter, type LedgerTransaction, type PostResult } from './ledgerAdapter';
 import { PaddleSandboxAdapter, verifyPaddleWebhook } from './paddleSandboxAdapter';
 import { isPlanId, SUBSCRIPTION_PLANS, SubscriptionService } from './subscriptionService';
@@ -16,6 +19,8 @@ export interface AuthUser {
 }
 
 export interface PreviewFinancialServices {
+  audit: AuditTrail;
+  gifts: GiftSpendingService;
   domain: FinancialDomainService;
   subscriptions: SubscriptionService;
   paddle: PaddleSandboxAdapter;
@@ -36,18 +41,36 @@ export interface PreviewFinancialRoutesDeps {
   ) => Promise<boolean> | boolean;
 }
 
+export interface PreviewFinancialRuntime {
+  /** The server's existing Firestore handle, or null. Used for reading only. */
+  getDb: () => any;
+  getNow: () => number;
+}
+
 export function createPreviewFinancialServices(
+  runtime: PreviewFinancialRuntime,
   config: PreviewFinancialConfig = loadPreviewFinancialConfig()
 ): PreviewFinancialServices {
+  const { getDb, getNow } = runtime;
   const ledger = new BlnkHttpLedgerAdapter({
     baseUrl: config.blnkBaseUrl,
     apiKey: config.blnkApiKey,
     timeoutMs: config.timeoutMs,
   });
-  const domain = new FinancialDomainService(ledger, config.namespace);
+  const getEconomyConfig = async () => (await import('../economyEngine')).getEffectiveEconomyConfig(getDb());
+  const audit = new AuditTrail(new FileAuditStore(config.dataDir), config.namespace, getNow);
+  const domain = new FinancialDomainService({
+    ledger,
+    namespace: config.namespace,
+    audit,
+    getEconomyConfig,
+    withLock: createKeyedLock(),
+    getNow,
+  });
+  const gifts = new GiftSpendingService(domain, audit, getEconomyConfig, firestoreGiftProfiles(getDb), getNow);
   const paddle = new PaddleSandboxAdapter(config.paddle);
   const subscriptions = new SubscriptionService(new FileSubscriptionStore(config.dataDir), paddle, domain);
-  return { domain, paddle, subscriptions };
+  return { audit, domain, gifts, paddle, subscriptions };
 }
 
 /** Finishes webhooks left over from a restart or a ledger outage. */
@@ -60,7 +83,7 @@ export function startWebhookRetries(subscriptions: SubscriptionService): () => v
 }
 
 function requireId(value: unknown, field = 'id'): string {
-  if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{3,128}$/.test(value)) {
+  if (!isValidId(value)) {
     throw new FinancialError(400, 'invalid_id', `${field} is not valid.`);
   }
   return value;
@@ -78,6 +101,7 @@ function requireAmount(value: unknown): number {
   return value;
 }
 
+/** Called by administrator routes only, after the administrator check. */
 function operationContext(req: express.Request, user: AuthUser): OperationContext {
   const idempotencyKey = String(req.headers['idempotency-key'] || '');
   if (!/^[\x21-\x7e]{8,200}$/.test(idempotencyKey)) {
@@ -87,7 +111,34 @@ function operationContext(req: express.Request, user: AuthUser): OperationContex
   if (reason.length < 3 || reason.length > 200) {
     throw new FinancialError(400, 'reason_required', 'Give a reason of 3 to 200 characters.');
   }
-  return { actorUid: user.uid, idempotencyKey, reason };
+  return { actorUid: user.uid, actorRole: 'admin', idempotencyKey, reason };
+}
+
+const AUDIT_FILTERS = [
+  'actorUid', 'targetUid', 'action', 'outcome', 'transactionId', 'reference', 'operationId', 'from', 'to',
+] as const;
+
+function auditFilter(query: express.Request['query']): AuditFilter {
+  const filter: AuditFilter = {};
+  for (const name of AUDIT_FILTERS) {
+    const value = query[name];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value.length === 0 || value.length > 200) {
+      throw new FinancialError(400, 'invalid_filter', `${name} is not valid.`);
+    }
+    if (name !== 'from' && name !== 'to') {
+      filter[name] = value;
+    } else if (Number.isNaN(Date.parse(value))) {
+      throw new FinancialError(400, 'invalid_filter', `${name} must be a date.`);
+    } else {
+      filter[name] = new Date(value).toISOString();
+    }
+  }
+  return filter;
+}
+
+function limitOf(value: unknown): number {
+  return Math.min(100, Math.max(1, Math.floor(Number(value)) || 25));
 }
 
 function transactionBody(transaction: LedgerTransaction, replayed = false) {
@@ -97,7 +148,7 @@ function transactionBody(transaction: LedgerTransaction, replayed = false) {
 
 export function registerPreviewFinancialRoutes(deps: PreviewFinancialRoutesDeps) {
   const { app, getNow, requireAuthUser, isAdmin, enforceRateLimit } = deps;
-  const { domain, paddle, subscriptions } = deps.services;
+  const { audit, domain, gifts, paddle, subscriptions } = deps.services;
 
   function sendError(res: express.Response, err: unknown) {
     if (err instanceof FinancialError) {
@@ -109,12 +160,12 @@ export function registerPreviewFinancialRoutes(deps: PreviewFinancialRoutesDeps)
 
   type Handler = (req: express.Request, user: AuthUser) => Promise<object>;
 
-  function userRoute(method: 'get' | 'post', path: string, handler: Handler) {
+  function userRoute(method: 'get' | 'post', path: string, handler: Handler, limit = { name: 'all', perMinute: 60 }) {
     app[method](`${BASE}${path}`, async (req, res) => {
       try {
         const user = await requireAuthUser(req, res);
         if (!user) return;
-        if (!(await enforceRateLimit(`preview_financial:${user.uid}`, 60, 60_000, res, 'Too many requests.'))) return;
+        if (!(await enforceRateLimit(`preview_financial:${limit.name}:${user.uid}`, limit.perMinute, 60_000, res, 'Too many requests.'))) return;
         res.json(await handler(req, user));
       } catch (err) {
         sendError(res, err);
@@ -122,38 +173,57 @@ export function registerPreviewFinancialRoutes(deps: PreviewFinancialRoutesDeps)
     });
   }
 
-  /** Every administrator attempt is logged, whether it succeeds, fails or is refused. */
+  /**
+   * Every administrator attempt is audited, whether it succeeds, fails or is refused. Operations
+   * that move value write their own, more detailed records.
+   */
   function adminRoute(method: 'get' | 'post', path: string, handler: Handler) {
     userRoute(method, `/admin${path}`, async (req, user) => {
-      const audit = (outcome: string) =>
-        console.info(
-          '[preview-financial-audit]',
-          JSON.stringify({ at: new Date(getNow()).toISOString(), actor: user.uid, action: `${method} ${path}`, outcome })
-        );
+      const entry: AuditEntry = {
+        actorUid: user.uid,
+        actorRole: 'user',
+        action: `${method} ${path}`,
+        targetUid: isValidId(req.params.uid) ? req.params.uid : undefined,
+      };
+      if (!(await isAdmin(user))) {
+        await audit.note({ ...entry, code: 'admin_required' }, 'denied');
+        throw new FinancialError(403, 'admin_required', 'Administrator access is required.');
+      }
+      entry.actorRole = 'admin';
       try {
-        if (!(await isAdmin(user))) {
-          throw new FinancialError(403, 'admin_required', 'Administrator access is required.');
-        }
         const result = await handler(req, user);
-        audit('ok');
+        if (method === 'get') await audit.note(entry, 'succeeded');
         return result;
       } catch (err) {
-        audit(err instanceof FinancialError ? err.code : 'internal_error');
+        if (!wasAudited(err)) {
+          await audit.note({ ...entry, code: err instanceof FinancialError ? err.code : 'internal_error' }, 'failed');
+        }
         throw err;
       }
     });
   }
 
-  // --- Signed-in users: read-only access to their own ledger accounts ---
+  // --- Signed-in users: read-only access to their own records ---
 
   userRoute('get', '/accounts', async (_req, user) => ({ accounts: await domain.getAccounts(user.uid) }));
 
   userRoute('get', '/transactions', async (req, user) => {
-    const limit = Math.min(100, Math.max(1, Math.floor(Number(req.query.limit)) || 25));
-    return { transactions: await domain.getHistory(user.uid, requireKind(req.query.kind), limit) };
+    return { transactions: await domain.getHistory(user.uid, requireKind(req.query.kind), limitOf(req.query.limit)) };
   });
 
-  // --- Administrators: all movements of value ---
+  userRoute('get', '/prestige', (_req, user) => domain.getPrestige(user.uid));
+
+  // --- Signed-in users: spending their own Purchased Diamonds ---
+
+  const giftHandler: Handler = async (req, user) => {
+    const { recipientUid, giftId, quantity = 1, contextType = 'user_profile' } = req.body || {};
+    const key = String(req.headers['idempotency-key'] || '');
+    return { gift: await gifts.send(user.uid, { recipientUid, giftId, quantity, contextType }, key) };
+  };
+  // The live gift route has the same limit.
+  userRoute('post', '/gifts', giftHandler, { name: 'gifts', perMinute: 30 });
+
+  // --- Administrators: every other movement of value ---
 
   const posted = ({ transaction, replayed }: PostResult) => transactionBody(transaction, replayed);
 
@@ -165,6 +235,12 @@ export function registerPreviewFinancialRoutes(deps: PreviewFinancialRoutesDeps)
 
   adminRoute('get', '/users/:uid/accounts', async req => ({
     accounts: await domain.getAccounts(requireId(req.params.uid, 'uid')),
+  }));
+
+  adminRoute('get', '/users/:uid/prestige', req => domain.getPrestige(requireId(req.params.uid, 'uid')));
+
+  adminRoute('get', '/audit', async req => ({
+    records: await audit.search(auditFilter(req.query), limitOf(req.query.limit)),
   }));
 
   adminRoute('post', '/deposits', async (req, user) => {

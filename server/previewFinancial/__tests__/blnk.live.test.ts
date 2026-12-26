@@ -4,7 +4,7 @@ import { startTestApp } from './testApp';
 
 const baseUrl = process.env.BLNK_API_URL || 'http://127.0.0.1:5001';
 const apiKey = process.env.BLNK_API_KEY || '';
-const namespace = `livetest_${Date.now()}`;
+const namespace = `test_live_${Date.now()}`;
 
 /**
  * Real HTTP tests against a running Blnk server. Opt in with BLNK_LIVE_TEST=true.
@@ -98,14 +98,14 @@ describe.skipIf(process.env.BLNK_LIVE_TEST !== 'true')('LIVE: NixTalk routes wit
   });
 
   it('refunds once and never pushes a user below zero', async () => {
-    const paid = (await fund('buyer', 80)).body.transaction;
+    const used = (await fund('buyer', 80)).body.transaction;
     await move('/transfers', 'buyer', 'friend', 50);
-    expect((await admin('/refunds', { transactionId: paid.id })).body.code).toBe('insufficient_balance');
+    const unused = (await fund('buyer', 90)).body.transaction;
+    expect((await admin('/refunds', { transactionId: used.id })).body.code).toBe('refund_requires_review');
+    expect((await account('buyer')).balance).toBe(120);
+    expect((await admin('/refunds', { transactionId: unused.id })).body.replayed).toBe(false);
+    expect((await admin('/refunds', { transactionId: unused.id })).body.replayed).toBe(true);
     expect((await account('buyer')).balance).toBe(30);
-    await fund('buyer', 50);
-    expect((await admin('/refunds', { transactionId: paid.id })).body.replayed).toBe(false);
-    expect((await admin('/refunds', { transactionId: paid.id })).body.replayed).toBe(true);
-    expect((await account('buyer')).balance).toBe(0);
   });
 
   it('withdraws and restores creator earnings', async () => {
@@ -133,6 +133,40 @@ describe.skipIf(process.env.BLNK_LIVE_TEST !== 'true')('LIVE: NixTalk routes wit
     await app.sendWebhook({ event_id: 'evt_b', event_type: 'transaction.completed', occurred_at: now, data });
     await app.sendWebhook({ event_id: 'evt_c', event_type: 'transaction.completed', occurred_at: now, data });
     expect((await ledger.findAccount(`@nt:${namespace}:system:subscription_revenue`, 'USD'))?.balance).toBe(1500);
+  });
+
+  it('spends Purchased Diamonds on a gift once, even when requests race', async () => {
+    await fund('giver', 5100);
+    await fund('giver', 500, 'reward_diamonds');
+    const gift = (giftId: string, quantity: number, key: string) =>
+      app.call('POST', '/gifts', 'giver', { recipientUid: 'receiver', giftId, quantity }, key);
+    const results = await Promise.all(Array.from({ length: 4 }, () => gift('gift_crown', 50, `gift-${namespace}`)));
+    expect(results.map(res => res.status).sort()).toEqual([200, 409, 409, 409]);
+    expect(results.find(res => res.status === 200)?.body.gift).toMatchObject({ totalDiamondCost: 5000, rewardDiamondsUsed: 0 });
+    expect((await gift('gift_crown', 2, `gift-more-${namespace}`)).body.code).toBe('insufficient_purchased_balance');
+    expect((await account('giver')).balance).toBe(100);
+    expect((await account('giver', 'reward_diamonds')).balance).toBe(500);
+    expect((await account('receiver')).balance).toBe(0);
+    expect((await app.call('GET', '/prestige', 'giver')).body).toMatchObject({
+      vipTier: 'silver_vip', lifetimeEligibleSpent: 5000, purchasedDiamondsBalance: 100, holderEffectiveBalance: 14,
+    });
+  });
+
+  it('links the audit record to the stored ledger transaction', async () => {
+    const [record] = (await app.call('GET', '/admin/audit?action=gift_spend&outcome=succeeded', 'admin_user')).body.records;
+    const stored = await ledger.getTransaction(record.transactionId);
+    expect(stored).toMatchObject({ reference: record.reference, amount: record.amount });
+    expect(stored?.metadata).toMatchObject({ nt_operation: 'gift_spend', nt_actor_uid: record.actorUid, nt_reason: 'Sent 50x Crown' });
+  });
+
+  it('refuses a transaction labelled with this namespace but held in foreign accounts', async () => {
+    const a = await ledger.ensureAccount(`@other:${namespace}:a`, 'NTPD');
+    const b = await ledger.ensureAccount(`@other:${namespace}:b`, 'NTPD');
+    const { transaction } = await ledger.post({
+      source: a, destination: b, amount: 1, reference: `forged-${namespace}`, description: 'x', allowOverdraft: true,
+      metadata: { nt_namespace: namespace, nt_operation: 'deposit' },
+    });
+    expect((await admin('/refunds', { transactionId: transaction.id })).body.code).toBe('transaction_not_found');
   });
 
   it('reconciles every account and sums to zero', async () => {

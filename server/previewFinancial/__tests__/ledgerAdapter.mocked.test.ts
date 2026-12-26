@@ -38,6 +38,15 @@ describe('MOCKED: preview configuration', () => {
     expect(() => assertSafeBlnkUrl('http://localhost.evil.com')).toThrow(/HTTPS/);
   });
 
+  it('accepts preview and test namespaces only', () => {
+    const load = (namespace?: string) =>
+      loadPreviewFinancialConfig({ BLNK_API_KEY: 'k', PREVIEW_FINANCIAL_NAMESPACE: namespace }).namespace;
+    expect([load(), load('preview_qa'), load('test_run_2')]).toEqual(['preview', 'preview_qa', 'test_run_2']);
+    for (const namespace of ['production', 'live', 'previews', 'preview_', 'preview:x', 'Preview', `test_${'a'.repeat(40)}`]) {
+      expect(() => load(namespace)).toThrow(/PREVIEW_FINANCIAL_NAMESPACE/);
+    }
+  });
+
   it('requires a ledger key', () => {
     expect(() => loadPreviewFinancialConfig({})).toThrow(/BLNK_API_KEY/);
   });
@@ -98,5 +107,14 @@ describe('MOCKED: Blnk adapter contract', () => {
     expect(error).toMatchObject({ statusCode: 502, code: 'ledger_auth_failed' });
     expect(error.message).not.toMatch(/SELECT|key/i);
     log.mockRestore();
+  });
+
+  it('refuses an account that is not the one requested', async () => {
+    const wrong = { balance_id: 'bln_1', indicator: '@nt:test:user:bob:purchased_diamonds', currency: 'NTPD' };
+    const { ledger } = adapter(json(200, wrong), json(200, wrong));
+    await expect(ledger.findAccount('@nt:test:user:alice:purchased_diamonds', 'NTPD')).rejects.toMatchObject({
+      code: 'ledger_account_mismatch',
+    });
+    await expect(ledger.findAccount(wrong.indicator, 'NTRD')).rejects.toMatchObject({ code: 'ledger_account_mismatch' });
   });
 });

@@ -7,6 +7,8 @@ export class FakeLedger implements FinancialLedgerAdapter {
   transactions: LedgerTransaction[] = [];
   failNext = 0;
 
+  constructor(private readonly getNow: () => number = Date.now) {}
+
   async isHealthy() {
     return true;
   }
@@ -22,6 +24,10 @@ export class FakeLedger implements FinancialLedgerAdapter {
       this.accounts.set(key, { id, indicator, currency, balance: 0, available: 0, credits: 0, debits: 0 });
     }
     return this.accounts.get(key)!;
+  }
+
+  async getAccount(id: string) {
+    return [...this.accounts.values()].find(account => account.id === id) ?? null;
   }
 
   async listAccounts(prefix: string) {
@@ -54,15 +60,15 @@ export class FakeLedger implements FinancialLedgerAdapter {
       currency: input.source.currency,
       status: input.inflight ? 'INFLIGHT' : 'APPLIED',
       description: input.description,
-      createdAt: new Date(this.transactions.length).toISOString(),
+      createdAt: new Date(this.getNow()).toISOString(),
       metadata: input.metadata,
     };
     this.transactions.push(transaction);
     return { transaction, replayed: false };
   }
 
-  async settleHold(id: string): Promise<LedgerTransaction> {
-    return (await this.getTransaction(id))!;
+  async settleHold(id: string, action: string, reference: string): Promise<LedgerTransaction> {
+    return { ...(await this.getTransaction(id))!, id: `${id}_${action}`, parentId: id, reference };
   }
 
   async getTransaction(id: string) {

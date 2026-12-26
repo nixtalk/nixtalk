@@ -50,6 +50,7 @@ export interface FinancialLedgerAdapter {
   isHealthy(): Promise<boolean>;
   findAccount(indicator: string, currency: string): Promise<LedgerAccount | null>;
   ensureAccount(indicator: string, currency: string): Promise<LedgerAccount>;
+  getAccount(id: string): Promise<LedgerAccount | null>;
   listAccounts(indicatorPrefix: string): Promise<LedgerAccount[]>;
   post(input: PostTransactionInput): Promise<PostResult>;
   settleHold(transactionId: string, action: 'commit' | 'void', reference: string, amount?: number): Promise<LedgerTransaction>;
@@ -144,6 +145,11 @@ export class BlnkHttpLedgerAdapter implements FinancialLedgerAdapter {
   async findAccount(indicator: string, currency: string): Promise<LedgerAccount | null> {
     const path = `/balances/indicator/${encodeURIComponent(indicator)}/currency/${encodeURIComponent(currency)}`;
     const raw = await this.orNull(this.request('GET', path));
+    return raw && this.expectAccount(raw, indicator, currency);
+  }
+
+  async getAccount(id: string): Promise<LedgerAccount | null> {
+    const raw = await this.orNull(this.request('GET', `/balances/${encodeURIComponent(id)}`));
     return raw && toAccount(raw);
   }
 
@@ -151,7 +157,8 @@ export class BlnkHttpLedgerAdapter implements FinancialLedgerAdapter {
     const existing = await this.findAccount(indicator, currency);
     if (existing) return existing;
     try {
-      return toAccount(await this.request('POST', '/balances', { ledger_id: GENERAL_LEDGER_ID, indicator, currency }));
+      const raw = await this.request('POST', '/balances', { ledger_id: GENERAL_LEDGER_ID, indicator, currency });
+      return this.expectAccount(raw, indicator, currency);
     } catch (err) {
       // A concurrent request may have created it: the database allows only one per indicator.
       if (err instanceof BlnkApiError && err.blnkCode === 'GEN_CONFLICT') {
@@ -253,6 +260,15 @@ export class BlnkHttpLedgerAdapter implements FinancialLedgerAdapter {
     const rows = [...outgoing, ...incoming].map(toTransaction);
     rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return limit === undefined ? rows : rows.slice(0, limit);
+  }
+
+  /** Refuses to use an account that is not exactly the one asked for. */
+  private expectAccount(raw: any, indicator: string, currency: string): LedgerAccount {
+    const account = toAccount(raw);
+    if (account.indicator !== indicator || account.currency !== currency) {
+      throw new FinancialError(502, 'ledger_account_mismatch', 'The financial ledger returned an unexpected account.');
+    }
+    return account;
   }
 
   private async filterAll(path: string, filters: object[], max = Infinity): Promise<any[]> {

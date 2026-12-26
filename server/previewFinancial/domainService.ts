@@ -1,6 +1,10 @@
 import crypto from 'crypto';
 import { DEFAULT_CREATOR_POLICY } from '../../src/lib/economyConfig';
+import type { EconomyConfigDocument } from '../../src/types/economy';
+import type { ActorRole, AuditDetails, AuditTrail } from './auditLog';
+import { assertPreviewNamespace } from './config';
 import { FinancialError } from './errors';
+import type { WithLock } from './keyedLock';
 import type {
   FinancialLedgerAdapter,
   LedgerAccount,
@@ -8,6 +12,7 @@ import type {
   LedgerTransaction,
   PostResult,
 } from './ledgerAdapter';
+import { evaluatePrestige, unspentFromDeposit, type PrestigeView } from './prestige';
 
 /**
  * Each kind has its own asset code, so purchased Diamonds, reward Diamonds and
@@ -23,6 +28,7 @@ export type AccountKind = keyof typeof ACCOUNT_KINDS;
 
 export interface OperationContext {
   actorUid: string;
+  actorRole: ActorRole;
   idempotencyKey: string;
   reason: string;
 }
@@ -58,11 +64,38 @@ export function isAccountKind(value: unknown): value is AccountKind {
   return typeof value === 'string' && Object.hasOwn(ACCOUNT_KINDS, value);
 }
 
+export interface FinancialDomainDeps {
+  ledger: FinancialLedgerAdapter;
+  namespace: string;
+  audit: AuditTrail;
+  /** The live economy's own configuration: tiers, gifts and discounts are never defined here. */
+  getEconomyConfig: () => Promise<EconomyConfigDocument>;
+  withLock: WithLock;
+  getNow: () => number;
+}
+
+/** What a purchase costs and records, decided once the buyer's current standing is known. */
+export interface SpendPlan<T> {
+  amount: number;
+  description: string;
+  metadata: LedgerMetadata;
+  toResult: (transaction: LedgerTransaction, after: PrestigeView) => T;
+}
+
+interface OwnTransaction {
+  transaction: LedgerTransaction;
+  source: LedgerAccount;
+  destination: LedgerAccount;
+}
+
 export class FinancialDomainService {
-  constructor(
-    private readonly ledger: FinancialLedgerAdapter,
-    private readonly namespace: string
-  ) {}
+  private readonly ledger: FinancialLedgerAdapter;
+  private readonly namespace: string;
+
+  constructor(private readonly deps: FinancialDomainDeps) {
+    this.ledger = deps.ledger;
+    this.namespace = assertPreviewNamespace(deps.namespace);
+  }
 
   isHealthy(): Promise<boolean> {
     return this.ledger.isHealthy();
@@ -94,34 +127,53 @@ export class FinancialDomainService {
     }));
   }
 
-  async deposit(uid: string, kind: AccountKind, amount: number, ctx: OperationContext): Promise<PostResult> {
-    const { currency, funding } = ACCOUNT_KINDS[kind];
-    const source = await this.systemAccount(funding, currency);
-    const destination = await this.userAccount(uid, kind);
-    // Issuance accounts go negative by design: they mirror everything in circulation.
-    return this.post('deposit', source, destination, amount, ctx, { allowOverdraft: true });
+  /** VIP tier and Holder level under the existing rules, from this ledger's own history. */
+  async getPrestige(uid: string): Promise<PrestigeView> {
+    const account = await this.ledger.findAccount(
+      this.userIndicator(uid, 'purchased_diamonds'),
+      ACCOUNT_KINDS.purchased_diamonds.currency
+    );
+    return this.prestigeOf(account);
   }
 
-  async withdraw(uid: string, kind: AccountKind, amount: number, ctx: OperationContext): Promise<PostResult> {
-    if (kind !== 'creator_earnings') {
-      throw new FinancialError(422, 'diamonds_not_cash_convertible', 'Diamonds cannot be withdrawn as money.');
-    }
-    if (amount < DEFAULT_CREATOR_POLICY.minWithdrawalUsdCents) {
-      throw new FinancialError(422, 'below_minimum_withdrawal', 'The amount is below the minimum withdrawal.');
-    }
-    const source = await this.userAccount(uid, kind);
-    const destination = await this.systemAccount('payout_clearing', source.currency);
-    return this.post('withdrawal', source, destination, amount, ctx);
+  deposit(uid: string, kind: AccountKind, amount: number, ctx: OperationContext): Promise<PostResult> {
+    return this.adminOperation('deposit', ctx, { targetUid: uid, kind, amount }, async () => {
+      const { currency, funding } = ACCOUNT_KINDS[kind];
+      const source = await this.systemAccount(funding, currency);
+      const destination = await this.userAccount(uid, kind);
+      // Issuance accounts go negative by design: they mirror everything in circulation.
+      return this.post('deposit', source, destination, amount, ctx, { allowOverdraft: true });
+    });
   }
 
-  async transfer(fromUid: string, toUid: string, kind: AccountKind, amount: number, ctx: OperationContext): Promise<PostResult> {
-    const [source, destination] = await this.userPair(fromUid, toUid, kind);
-    return this.post('transfer', source, destination, amount, ctx);
+  withdraw(uid: string, kind: AccountKind, amount: number, ctx: OperationContext): Promise<PostResult> {
+    return this.adminOperation('withdrawal', ctx, { targetUid: uid, kind, amount }, async () => {
+      if (kind !== 'creator_earnings') {
+        throw new FinancialError(422, 'diamonds_not_cash_convertible', 'Diamonds cannot be withdrawn as money.');
+      }
+      if (amount < DEFAULT_CREATOR_POLICY.minWithdrawalUsdCents) {
+        throw new FinancialError(422, 'below_minimum_withdrawal', 'The amount is below the minimum withdrawal.');
+      }
+      const source = await this.userAccount(uid, kind);
+      const destination = await this.systemAccount('payout_clearing', source.currency);
+      return this.post('withdrawal', source, destination, amount, ctx);
+    });
   }
 
-  async hold(fromUid: string, toUid: string, kind: AccountKind, amount: number, ctx: OperationContext): Promise<PostResult> {
-    const [source, destination] = await this.userPair(fromUid, toUid, kind);
-    return this.post('hold', source, destination, amount, ctx, { inflight: true });
+  transfer(fromUid: string, toUid: string, kind: AccountKind, amount: number, ctx: OperationContext): Promise<PostResult> {
+    const subject = { targetUid: fromUid, counterpartyUid: toUid, kind, amount };
+    return this.adminOperation('transfer', ctx, subject, async () => {
+      const [source, destination] = await this.userPair(fromUid, toUid, kind);
+      return this.post('transfer', source, destination, amount, ctx);
+    });
+  }
+
+  hold(fromUid: string, toUid: string, kind: AccountKind, amount: number, ctx: OperationContext): Promise<PostResult> {
+    const subject = { targetUid: fromUid, counterpartyUid: toUid, kind, amount };
+    return this.adminOperation('hold', ctx, subject, async () => {
+      const [source, destination] = await this.userPair(fromUid, toUid, kind);
+      return this.post('hold', source, destination, amount, ctx, { inflight: true });
+    });
   }
 
   async settleHold(
@@ -130,40 +182,98 @@ export class FinancialDomainService {
     ctx: OperationContext,
     amount?: number
   ): Promise<LedgerTransaction> {
-    if (amount !== undefined && (!Number.isSafeInteger(amount) || amount <= 0)) {
-      throw new FinancialError(400, 'invalid_amount', 'Amount must be a positive whole number of minor units.');
-    }
-    const hold = await this.ownTransaction(transactionId);
-    if (hold.metadata.nt_operation !== 'hold') {
-      throw new FinancialError(409, 'not_a_hold', 'This transaction is not a hold.');
-    }
-    return this.ledger.settleHold(transactionId, action, this.reference(action, ctx.idempotencyKey), amount);
+    // Blnk cannot store who settled a hold or why, so the audit record is the only place for it.
+    const { transaction } = await this.adminOperation(`hold_${action}`, ctx, { transactionId, amount }, async () => {
+      if (amount !== undefined && (!Number.isSafeInteger(amount) || amount <= 0)) {
+        throw new FinancialError(400, 'invalid_amount', 'Amount must be a positive whole number of minor units.');
+      }
+      const own = await this.ownTransaction(transactionId);
+      if (own.transaction.metadata.nt_operation !== 'hold') {
+        throw new FinancialError(409, 'not_a_hold', 'This transaction is not a hold.');
+      }
+      const reference = this.reference(action, ctx.idempotencyKey);
+      return { transaction: await this.ledger.settleHold(transactionId, action, reference, amount), replayed: false };
+    });
+    return transaction;
   }
 
   /**
    * Full refund, posted as a normal reversing transaction. Blnk's own refund endpoint
    * ignores the available balance and can push a user negative; this path cannot.
    */
-  async refund(transactionId: string, ctx: OperationContext): Promise<PostResult> {
-    const original = await this.ownTransaction(transactionId);
-    if (original.status !== 'APPLIED' || !['deposit', 'withdrawal', 'transfer'].includes(String(original.metadata.nt_operation))) {
-      throw new FinancialError(409, 'not_refundable', 'Only completed deposits, withdrawals and transfers can be refunded.');
-    }
-    const accounts = await this.ledger.listAccounts(this.prefix());
-    const from = accounts.find(account => account.id === original.destinationId);
-    const to = accounts.find(account => account.id === original.sourceId);
-    if (!from || !to) throw new FinancialError(502, 'ledger_account_missing', 'The original accounts could not be found.');
-    const result = await this.ledger.post({
-      source: from,
-      destination: to,
-      amount: original.amount,
+  refund(transactionId: string, ctx: OperationContext): Promise<PostResult> {
+    return this.adminOperation('refund', ctx, { transactionId }, async () => {
+      const { transaction: original, source, destination } = await this.ownTransaction(transactionId);
+      if (original.status !== 'APPLIED' || !['deposit', 'withdrawal', 'transfer'].includes(String(original.metadata.nt_operation))) {
+        throw new FinancialError(409, 'not_refundable', 'Only completed deposits, withdrawals and transfers can be refunded.');
+      }
       // Keyed by the original transaction, so it can be refunded only once.
-      reference: this.reference('refund', original.id),
-      description: ctx.reason,
-      metadata: { ...this.metadata('refund', ctx), nt_refund_of: original.id },
-      allowOverdraft: from.indicator.startsWith(`${this.prefix()}system:`),
+      const reference = this.reference('refund', original.id);
+      const post = () =>
+        this.ledger.post({
+          source: destination,
+          destination: source,
+          amount: original.amount,
+          reference,
+          description: ctx.reason,
+          metadata: { ...this.metadata('refund', ctx), nt_refund_of: original.id },
+          allowOverdraft: destination.indicator.startsWith(`${this.prefix()}system:`),
+        });
+      const isPurchase =
+        original.metadata.nt_operation === 'deposit' && original.currency === ACCOUNT_KINDS.purchased_diamonds.currency;
+      if (!isPurchase) return post();
+      return this.deps.withLock(this.spendLock(destination.indicator), async () => {
+        if (!(await this.ledger.findByReference(reference))) {
+          const rows = await this.ledger.listTransactions(destination.id);
+          // Refunding Diamonds that were already spent would leave VIP progress without a purchase
+          // behind it. The live engine marks such accounts for review; here the refund is refused.
+          if (unspentFromDeposit(destination.id, rows, original.id) < original.amount) {
+            throw new FinancialError(409, 'refund_requires_review', 'Some of these Diamonds were already used. Review is required.');
+          }
+        }
+        return post();
+      });
     });
-    return result;
+  }
+
+  /**
+   * Spends a user's own Purchased Diamonds once. The callback sees the user's standing and sets the
+   * price while the user is locked, so two requests cannot both rely on the same balance.
+   */
+  spendPurchasedDiamonds<T>(uid: string, idempotencyKey: string, plan: (standing: PrestigeView) => SpendPlan<T>): Promise<T> {
+    const indicator = this.userIndicator(uid, 'purchased_diamonds');
+    const { currency } = ACCOUNT_KINDS.purchased_diamonds;
+    return this.deps.withLock(this.spendLock(indicator), async () => {
+      const reference = this.reference('gift_spend', `${uid}:${idempotencyKey}`);
+      if (await this.ledger.findByReference(reference)) {
+        throw new FinancialError(409, 'duplicate_gift', 'Duplicate gift submission blocked.');
+      }
+      const source = await this.ledger.findAccount(indicator, currency);
+      const { amount, description, metadata, toResult } = plan(await this.prestigeOf(source));
+      const available = source?.available ?? 0;
+      const insufficient = new FinancialError(
+        400,
+        'insufficient_purchased_balance',
+        `Insufficient Purchased Diamonds (${available}/${amount}).`
+      );
+      if (!source || available < amount) throw insufficient;
+      const after = await this.prestigeOf(source, amount);
+      const ctx: OperationContext = { actorUid: uid, actorRole: 'user', idempotencyKey, reason: description };
+      const { transaction } = await this.ledger
+        .post({
+          source,
+          destination: await this.systemAccount('purchased_diamond_spent', currency),
+          amount,
+          reference,
+          description,
+          // The tier reached is stored with the spend because VIP is permanent once earned.
+          metadata: { ...this.metadata('gift_spend', ctx), ...metadata, nt_vip_tier: after.vipTier },
+        })
+        .catch(err => {
+          throw err instanceof FinancialError && err.code === 'insufficient_balance' ? insufficient : err;
+        });
+      return toResult(transaction, after);
+    });
   }
 
   /** Records money movements reported by Paddle. Currency amounts are in minor units. */
@@ -175,21 +285,24 @@ export class FinancialDomainService {
     uid: string;
   }): Promise<PostResult> {
     const { type, externalId, amount, currency, uid } = params;
-    const clearing = await this.systemAccount('paddle_clearing', currency);
-    const revenue = await this.systemAccount('subscription_revenue', currency);
-    const [source, destination] = type === 'refund' ? [revenue, clearing] : [clearing, revenue];
-    return this.ledger.post({
-      source,
-      destination,
-      amount,
-      reference: this.reference(`paddle_${type}`, externalId),
-      description: `Paddle sandbox subscription ${type}`,
-      metadata: {
-        ...this.metadata(`subscription_${type}`, { actorUid: 'paddle_webhook', idempotencyKey: externalId, reason: type }),
-        nt_subject_uid: uid,
-        nt_external_id: externalId,
-      },
-      allowOverdraft: source === clearing,
+    const ctx: OperationContext = { actorUid: 'paddle_webhook', actorRole: 'system', idempotencyKey: externalId, reason: type };
+    return this.audited(`subscription_${type}`, ctx, { targetUid: uid, amount, currency }, async () => {
+      const clearing = await this.systemAccount('paddle_clearing', currency);
+      const revenue = await this.systemAccount('subscription_revenue', currency);
+      const [source, destination] = type === 'refund' ? [revenue, clearing] : [clearing, revenue];
+      return this.ledger.post({
+        source,
+        destination,
+        amount,
+        reference: this.reference(`paddle_${type}`, externalId),
+        description: `Paddle sandbox subscription ${type}`,
+        metadata: {
+          ...this.metadata(`subscription_${type}`, ctx),
+          nt_subject_uid: uid,
+          nt_external_id: externalId,
+        },
+        allowOverdraft: source === clearing,
+      });
     });
   }
 
@@ -256,12 +369,64 @@ export class FinancialDomainService {
     };
   }
 
-  private async ownTransaction(id: string): Promise<LedgerTransaction> {
+  /** Administrators only, whatever route or caller led here. */
+  private adminOperation(
+    action: string,
+    ctx: OperationContext,
+    subject: AuditDetails,
+    operation: () => Promise<PostResult>
+  ): Promise<PostResult> {
+    return this.audited(action, ctx, subject, async () => {
+      if (ctx.actorRole !== 'admin') {
+        throw new FinancialError(403, 'admin_required', 'Administrator access is required.');
+      }
+      return operation();
+    });
+  }
+
+  private audited(
+    action: string,
+    ctx: OperationContext,
+    subject: AuditDetails,
+    operation: () => Promise<PostResult>
+  ): Promise<PostResult> {
+    const { actorUid, actorRole, reason } = ctx;
+    return this.deps.audit.run({ actorUid, actorRole, action, reason, ...subject }, operation, ({ transaction, replayed }) => ({
+      transactionId: transaction.id,
+      reference: transaction.reference,
+      amount: transaction.amount,
+      currency: transaction.currency,
+      ...(replayed ? { code: 'replayed' } : {}),
+    }));
+  }
+
+  private async prestigeOf(account: LedgerAccount | null, pendingSpend = 0): Promise<PrestigeView> {
+    return evaluatePrestige({
+      accountId: account?.id ?? '',
+      rows: account ? await this.ledger.listTransactions(account.id) : [],
+      config: await this.deps.getEconomyConfig(),
+      nowMs: this.deps.getNow(),
+      pendingSpend,
+    });
+  }
+
+  private spendLock(indicator: string): string {
+    return `preview_purchased:${indicator}`;
+  }
+
+  /** The label on a transaction is not enough: both of its accounts must belong to this namespace too. */
+  private async ownTransaction(id: string): Promise<OwnTransaction> {
     const transaction = await this.ledger.getTransaction(id);
-    if (!transaction || transaction.metadata.nt_namespace !== this.namespace) {
-      throw new FinancialError(404, 'transaction_not_found', 'Transaction not found.');
+    if (transaction?.metadata.nt_namespace === this.namespace) {
+      const [source, destination] = await Promise.all([
+        this.ledger.getAccount(transaction.sourceId),
+        this.ledger.getAccount(transaction.destinationId),
+      ]);
+      const isOwn = (account: LedgerAccount | null): account is LedgerAccount =>
+        account !== null && account.indicator.startsWith(this.prefix()) && account.currency === transaction.currency;
+      if (isOwn(source) && isOwn(destination)) return { transaction, source, destination };
     }
-    return transaction;
+    throw new FinancialError(404, 'transaction_not_found', 'Transaction not found.');
   }
 
   private reference(operation: string, key: string): string {
@@ -274,6 +439,8 @@ export class FinancialDomainService {
   }
 
   private userIndicator(uid: string, kind: AccountKind): string {
+    // Indicators are colon-separated, so an unchecked ID could point at another account.
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(uid)) throw new FinancialError(400, 'invalid_id', 'The user ID is not valid.');
     return `${this.prefix()}user:${uid}:${kind}`;
   }
 

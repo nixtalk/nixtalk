@@ -53,6 +53,8 @@ import type {
   SandboxSimulationScenario,
 } from '../../types/economy';
 import { AdminEconomyPanel } from './AdminEconomyPanel';
+import { PreviewPrestigeCard } from './PreviewPrestigeCard';
+import { PREVIEW_FINANCIAL_UI_ENABLED } from '../../lib/previewFinancialService';
 
 export type EconomyHubTab =
   | 'wallet'
@@ -933,6 +935,7 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
             {/* 4. DUAL-TIER PRESTIGE (HOLDER 1-6 + LIFETIME VIP) */}
             {activeTab === 'prestige' && (
               <div className="space-y-4 text-xs">
+                {PREVIEW_FINANCIAL_UI_ENABLED && <PreviewPrestigeCard />}
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2">
                   <div className="font-bold text-[#25213D] dark:text-white">
                     Badge Privacy Controls

@@ -7184,7 +7184,7 @@ Rules:
       import('./server/economyEngine'),
       import('./server/previewFinancial/previewFinancialRoutes'),
     ]);
-    const services = previewFinancial.createPreviewFinancialServices();
+    const services = previewFinancial.createPreviewFinancialServices({ getDb, getNow });
     previewFinancial.registerPreviewFinancialRoutes({
       app,
       services,

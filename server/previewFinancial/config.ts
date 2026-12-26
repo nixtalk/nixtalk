@@ -38,11 +38,19 @@ export function assertSafeBlnkUrl(raw: string): string {
   throw new Error('BLNK_API_URL must use HTTPS unless it points at this machine.');
 }
 
-export function loadPreviewFinancialConfig(env: Env = process.env): PreviewFinancialConfig {
-  const namespace = env.PREVIEW_FINANCIAL_NAMESPACE || 'preview';
-  if (!/^[a-z0-9_]{3,40}$/.test(namespace)) {
-    throw new Error('PREVIEW_FINANCIAL_NAMESPACE must be 3-40 characters: a-z, 0-9 or underscore.');
+/**
+ * Ledger accounts are separated by namespace. Only preview and test names are accepted, so this
+ * module can never address accounts created for another purpose.
+ */
+export function assertPreviewNamespace(namespace: string): string {
+  if (namespace.length > 40 || !/^(preview|test)(_[a-z0-9]+)*$/.test(namespace)) {
+    throw new Error('PREVIEW_FINANCIAL_NAMESPACE must be "preview" or "test", optionally followed by _name (a-z, 0-9).');
   }
+  return namespace;
+}
+
+export function loadPreviewFinancialConfig(env: Env = process.env): PreviewFinancialConfig {
+  const namespace = assertPreviewNamespace(env.PREVIEW_FINANCIAL_NAMESPACE || 'preview');
   const blnkApiKey = (env.BLNK_API_KEY || '').trim();
   if (!blnkApiKey) throw new Error('BLNK_API_KEY is required when PREVIEW_FINANCIAL_ENABLED is true.');
   const timeoutMs = Number(env.BLNK_TIMEOUT_MS || 5000);

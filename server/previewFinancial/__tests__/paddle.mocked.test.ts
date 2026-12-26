@@ -24,7 +24,7 @@ describe('MOCKED: Paddle Sandbox subscriptions (signed locally, not sent by Padd
   let app: Awaited<ReturnType<typeof startTestApp>>;
   let paddleFetch: ReturnType<typeof vi.fn>;
   const current = async (uid = 'alice') => (await app.subscriptions.listForUser(uid))[0];
-  const revenue = () => ledger.accounts.get('@nt:unit:system:subscription_revenue|USD')?.balance ?? 0;
+  const revenue = () => ledger.accounts.get('@nt:test_unit:system:subscription_revenue|USD')?.balance ?? 0;
 
   beforeEach(async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
