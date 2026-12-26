@@ -31,6 +31,7 @@ This module does not read, copy or migrate them. Moving them to Blnk is a financ
 | `auditLog.ts` | Audit records and their storage |
 | `prestige.ts` | VIP and Holder standing from ledger history, using the rules in `economyConfig.ts` |
 | `giftSpendingService.ts` | Spending Purchased Diamonds on gifts |
+| `diamondOrderStore.ts`, `diamondPurchaseService.ts` | Preview-only Diamond purchase orders, HMAC-verified webhooks, and FIFO refunds |
 | `previewFinancialRoutes.ts` | HTTP routes |
 
 `server.ts` registers the routes only when the feature is enabled. `src/lib/paddleSandboxCheckout.ts` opens the
@@ -108,6 +109,10 @@ All paths start with `/api/preview-financial`. Send `Authorization: Bearer <Fire
 | `GET /accounts`, `GET /transactions?kind=&limit=` | Signed-in user, own data only |
 | `GET /prestige` | Signed-in user, own standing only |
 | `POST /gifts` `{recipientUid, giftId, quantity?, contextType?}` | Signed-in user, spends own Purchased Diamonds |
+| `POST /purchases/checkout` `{packageId, provider?, currency?, expectedAmountMinor?, expectedTotalDiamonds?}` | Signed-in user (Paddle blocked; PKR blocked by default) |
+| `GET /purchases/orders` | Signed-in user, own orders only |
+| `GET /purchases/orders/:orderId` | Owner or administrator |
+| `POST /webhooks/purchases` | Preview HMAC signature (`X-Preview-Signature`) |
 | `GET /subscriptions`, `POST /subscriptions/checkout` `{planId}` | Signed-in user |
 | `GET /subscriptions/checkout/:transactionId`, `POST /subscriptions/:id/cancel` | Owner of the checkout or subscription |
 | `POST /webhooks/paddle` | Paddle signature |
@@ -131,7 +136,9 @@ Set these as Codespaces Secrets or in an ignored `.env`. Never commit secrets or
 | `BLNK_API_KEY` | Prefer a scoped key: `balances` and `transactions`, each `:read` and `:write`. The master key also works. |
 | `BLNK_TIMEOUT_MS` | Default 5000 |
 | `PREVIEW_FINANCIAL_NAMESPACE` | Default `preview`. Must be `preview` or `test`, optionally followed by `_name`. Separates sets of accounts in one Blnk server. |
-| `PREVIEW_FINANCIAL_DATA_DIR` | Default `~/.nixtalk-preview-financial`. Subscriptions, webhooks and `audit.jsonl`. |
+| `PREVIEW_FINANCIAL_DATA_DIR` | Default `~/.nixtalk-preview-financial`. Subscriptions, Diamond orders, webhooks and `audit.jsonl`. |
+| `PREVIEW_PURCHASE_WEBHOOK_SECRET` | HMAC-SHA256 secret for `POST /webhooks/purchases`. Route fails closed with 503 if unset. |
+| `PADDLE_ALLOW_PKR_ACCOUNTING` | Default `false`. PKR payments and refunds remain blocked (`pkr_accounting_not_approved`) until approved. |
 | `VITE_PREVIEW_FINANCIAL_UI` | Not a secret. `true` at build time shows the preview card in the Prestige tab. |
 | `PADDLE_SANDBOX_API_KEY` | Must start with `pdl_sdbx_apikey_`. Live keys are refused. |
 | `PADDLE_SANDBOX_WEBHOOK_SECRET` | From the sandbox notification destination |

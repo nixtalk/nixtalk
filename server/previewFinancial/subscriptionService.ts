@@ -39,14 +39,33 @@ function finish(record: WebhookRecord, state: 'processed' | 'ignored', note: str
   delete record.data;
 }
 
+export interface SubscriptionServiceOptions {
+  /** PKR accounting/FX rules remain disabled until explicitly approved. */
+  allowPkrAccounting?: boolean;
+}
+
 export class SubscriptionService {
   private draining: Promise<void> | null = null;
+  private readonly allowPkrAccounting: boolean;
 
   constructor(
     private readonly store: SubscriptionStore,
     private readonly paddle: PaddleSandboxAdapter,
-    private readonly domain: FinancialDomainService
-  ) {}
+    private readonly domain: FinancialDomainService,
+    options: SubscriptionServiceOptions = {}
+  ) {
+    this.allowPkrAccounting = Boolean(options.allowPkrAccounting);
+  }
+
+  private checkCurrency(rawCurrency: unknown): { ok: true; currency: string } | { ok: false; code: string } {
+    const currency = typeof rawCurrency === 'string' ? rawCurrency.trim().toUpperCase() : '';
+    if (!currency) return { ok: false, code: 'missing_currency' };
+    if (currency === 'PKR') {
+      return this.allowPkrAccounting ? { ok: true, currency } : { ok: false, code: 'pkr_accounting_not_approved' };
+    }
+    if (currency !== 'USD') return { ok: false, code: 'unsupported_currency' };
+    return { ok: true, currency };
+  }
 
   async listForUser(uid: string): Promise<SubscriptionView[]> {
     const { subscriptions } = await this.store.read();
@@ -181,13 +200,17 @@ export class SubscriptionService {
       return this.ignore(record, 'not a NixTalk subscription payment');
     }
     const amount = minorUnits(data.details?.totals?.grand_total);
+    const currencyCheck = this.checkCurrency(data.currency_code);
+    if (!currencyCheck.ok) {
+      return this.ignore(record, currencyCheck.code);
+    }
     // The ledger reference is the Paddle transaction, so a crash and retry cannot post it twice.
     if (amount > 0) {
       await this.domain.recordSubscriptionMoney({
         type: 'payment',
         externalId: String(data.id),
         amount,
-        currency: String(data.currency_code),
+        currency: currencyCheck.currency,
         uid,
       });
     }
@@ -197,7 +220,8 @@ export class SubscriptionService {
       const current = state.subscriptions[data.subscription_id];
       if (data.origin === 'subscription_recurring') current.renewalCount += 1;
       current.lastPaymentAt = record.occurredAt;
-      finish(state.events[record.id], 'processed', data.origin === 'subscription_recurring' ? 'renewal' : 'payment');
+      const kind = data.origin === 'subscription_recurring' ? 'renewal' : 'payment';
+      finish(state.events[record.id], 'processed', `${kind}|tx=${String(data.id)}|cur=${currencyCheck.currency}|amt=${amount}`);
     });
   }
 
@@ -219,19 +243,64 @@ export class SubscriptionService {
     }
     const subscription = await this.subscriptionFor(data.subscription_id);
     if (!subscription) return this.ignore(record, 'no subscription to update');
+    const currencyCheck = this.checkCurrency(data.currency_code);
+    if (!currencyCheck.ok) {
+      return this.ignore(record, currencyCheck.code);
+    }
+    const adjustmentId = String(data.id || '').trim();
+    const txId = String(data.transaction_id || '').trim();
     const amount = minorUnits(data.totals?.total);
+
+    const priorState = await this.store.read();
+    const priorNotes = Object.values(priorState.events)
+      .filter(e => e.state === 'processed' && e.note)
+      .map(e => e.note);
+
+    // Block duplicate adjustment IDs across distinct webhook event IDs
+    if (adjustmentId && priorNotes.some(note => note.includes(`|adj=${adjustmentId}|`))) {
+      return this.ignore(record, 'duplicate_adjustment');
+    }
+
+    // Block cumulative refunds/chargebacks exceeding the original recorded payment amount
+    if (!isReversal && txId) {
+      const paymentNote = priorNotes.find(note => note.includes(`|tx=${txId}|`));
+      if (paymentNote) {
+        const payAmtMatch = paymentNote.match(/\|amt=(\d+)/);
+        const payCurMatch = paymentNote.match(/\|cur=([A-Z]+)/);
+        if (payCurMatch && payCurMatch[1] !== currencyCheck.currency) {
+          return this.ignore(record, 'currency_mismatch');
+        }
+        if (payAmtMatch) {
+          const paidAmount = Number(payAmtMatch[1]);
+          const priorAdjusted = priorNotes
+            .filter(note => note.includes(`|adjtx=${txId}|`) && !note.startsWith('chargeback_reverse|'))
+            .reduce((sum, note) => {
+              const m = note.match(/\|amt=(\d+)/);
+              return sum + (m ? Number(m[1]) : 0);
+            }, 0);
+          if (priorAdjusted + amount > paidAmount) {
+            return this.ignore(record, 'refund_exceeds_payment');
+          }
+        }
+      }
+    }
+
     if (amount > 0) {
       await this.domain.recordSubscriptionMoney({
         type: isReversal ? 'refund_reversal' : 'refund',
-        externalId: String(data.id),
+        externalId: adjustmentId || record.id,
         amount,
-        currency: String(data.currency_code),
+        currency: currencyCheck.currency,
         uid: subscription.uid,
       });
     }
     await this.store.update(state => {
       state.subscriptions[subscription.id].reviewRequired = true;
-      finish(state.events[record.id], 'processed', String(data.action));
+      finish(
+        state.events[record.id],
+        'processed',
+        `${String(data.action)}|adj=${adjustmentId}|adjtx=${txId}|cur=${currencyCheck.currency}|amt=${amount}`
+      );
     });
   }
 
