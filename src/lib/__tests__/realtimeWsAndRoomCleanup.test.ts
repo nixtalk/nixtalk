@@ -703,7 +703,7 @@ describe('Room Cleanup REST Fallback & Non-Host Disconnect Safeguards', () => {
       expect(json.success).toBe(true);
       expect(json.cleanupStats.messagesDeleted).toBe(120);
       expect(deletedPaths).toHaveLength(120);
-      expect(requestedPageSizes.every(ps => ps > 0 && ps <= 100)).toBe(true);
+      expect(requestedPageSizes.every(ps => ps > 0 && ps <= 50)).toBe(true);
       expect(patchedBodies.length).toBeGreaterThanOrEqual(2);
     } finally {
       globalThis.fetch = originalFetch;
@@ -807,6 +807,97 @@ describe('Room Cleanup REST Fallback & Non-Host Disconnect Safeguards', () => {
       // Verify Tier 2B self-leave patch transitioned to empty_grace_period
       const leavePatch = restCalls.find(c => c.method === 'PATCH' && c.body?.fields?.status?.stringValue === 'empty_grace_period');
       expect(leavePatch).toBeTruthy();
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (srv) {
+        await new Promise<void>(resolve => srv!.close(() => resolve()));
+      }
+    }
+  });
+
+  test('POST /api/rooms/close surfaces collection path and Firestore message on REST 403 and reports cleanupStatus failed', async () => {
+    const permDeniedErr = Object.assign(new Error('7 PERMISSION_DENIED: Missing or insufficient permissions'), { code: 7 });
+    const failingAdminFirestore: any = {
+      doc: () => ({
+        get: async () => { throw permDeniedErr; },
+        update: async () => { throw permDeniedErr; },
+      }),
+      collection: () => ({
+        get: async () => { throw permDeniedErr; },
+        limit: () => ({ get: async () => { throw permDeniedErr; } }),
+      }),
+    };
+
+    const originalFetch = globalThis.fetch;
+    let srv: http.Server | null = null;
+    try {
+      const app = await createApp({
+        firestore: failingAdminFirestore,
+        skipVite: true,
+        disableBackgroundWorkers: true,
+        verifyIdToken: async token => {
+          if (token === 'host_tok') return { uid: 'host_1', name: 'Host', email_verified: true };
+          throw new Error('Unauthorized');
+        },
+      });
+
+      await new Promise<void>(resolve => {
+        srv = app.listen(0, '127.0.0.1', () => resolve());
+      });
+      const addr = srv!.address() as any;
+      const testBaseUrl = `http://127.0.0.1:${addr.port}`;
+
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const urlStr = typeof input === 'string' ? input : input.url;
+        if (!urlStr.startsWith('https://firestore.googleapis.com/')) {
+          return originalFetch(input, init);
+        }
+        const parsed = new URL(urlStr);
+        const method = String(init?.method || 'GET').toUpperCase();
+
+        if (parsed.pathname.endsWith('/documents/rooms/room_403') && method === 'GET') {
+          return new Response(
+            JSON.stringify({
+              fields: {
+                id: { stringValue: 'room_403' },
+                hostUserId: { stringValue: 'host_1' },
+                status: { stringValue: 'active' },
+                participantsCount: { integerValue: '0' },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (parsed.pathname.endsWith('/documents/rooms/room_403') && method === 'PATCH') {
+          return new Response(JSON.stringify({}), { status: 200 });
+        }
+
+        if (parsed.pathname.endsWith('/documents/rooms/room_403/messages') && method === 'GET') {
+          return new Response(
+            JSON.stringify({ error: { code: 403, message: 'Missing or insufficient permissions.' } }),
+            { status: 403, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        return new Response(JSON.stringify({}), { status: 404 });
+      }) as any;
+
+      const res = await originalFetch(`${testBaseUrl}/api/rooms/close`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer host_tok',
+        },
+        body: JSON.stringify({ roomId: 'room_403' }),
+      });
+      const json = await res.json();
+      expect(res.status).toBe(500);
+      expect(json.success).toBe(false);
+      expect(json.cleanupStatus).toBe('failed');
+      expect(json.error).toContain('Forbidden: Permission denied reading Firestore collection.');
+      expect(json.error).toContain('rooms/room_403/messages');
+      expect(json.error).toContain('Missing or insufficient permissions.');
     } finally {
       globalThis.fetch = originalFetch;
       if (srv) {

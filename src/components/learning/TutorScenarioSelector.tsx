@@ -93,7 +93,7 @@ interface TutorScenarioSelectorProps {
 
 export const TutorScenarioSelector: React.FC<TutorScenarioSelectorProps> = ({ onSelect, selectedId }) => {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
       {TUTOR_SCENARIOS.map((scenario) => {
         const isSelected = selectedId === scenario.id;
         return (
@@ -108,47 +108,46 @@ export const TutorScenarioSelector: React.FC<TutorScenarioSelectorProps> = ({ on
                 onSelect(scenario);
               }
             }}
-            className={`group relative flex flex-col justify-between p-5 rounded-2xl border-2 transition-all cursor-pointer text-left ${
+            className={`group relative flex flex-col justify-between p-4 sm:p-5 rounded-xl border transition-colors duration-150 cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7655F6] ${
               isSelected
-                ? 'border-[#7958F5] bg-[#7958F5]/5 ring-4 ring-[#7958F5]/10 shadow-sm'
-                : 'border-slate-100 dark:border-[#2B2363] hover:border-[#7958F5]/60 hover:bg-slate-50 dark:hover:bg-[#130F35] hover:shadow-md'
+                ? 'border-[#7655F6] bg-[#7655F6]/[0.05] dark:bg-[#7655F6]/12'
+                : 'border-slate-200 dark:border-[#2A225E] bg-white dark:bg-[#161238] hover:border-[#7655F6]/50 hover:bg-slate-50/60 dark:hover:bg-[#1D1847]'
             }`}
           >
             <div>
               <div className="flex items-start justify-between gap-3 mb-3">
-                <div className={`p-3 rounded-xl transition-transform group-hover:scale-105 ${
-                  isSelected 
-                    ? 'bg-[#7958F5] text-white shadow-md shadow-[#7958F5]/20' 
-                    : 'bg-slate-100 dark:bg-[#2B2363] text-slate-700 dark:text-slate-300'
-                }`}>
+                <div
+                  className={`w-10 h-10 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+                    isSelected
+                      ? 'bg-[#7655F6] text-white'
+                      : 'bg-slate-100 dark:bg-[#1D1847] text-slate-600 dark:text-slate-300 group-hover:text-[#7655F6] dark:group-hover:text-[#b8a5ff]'
+                  }`}
+                >
                   {scenario.icon}
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#7958F5]/10 text-[#7958F5] dark:text-[#a085ff] uppercase tracking-wider">
-                    {scenario.level}
-                  </span>
-                </div>
+                <span className="text-[12px] font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+                  {scenario.level}
+                </span>
               </div>
 
-              <h4 className="font-bold text-slate-900 dark:text-white text-base mb-1 group-hover:text-[#7958F5] transition-colors">
+              <h4 className="font-semibold text-[#1F1B35] dark:text-white text-[15px] mb-1 group-hover:text-[#7655F6] dark:group-hover:text-[#b8a5ff] transition-colors">
                 {scenario.title}
               </h4>
-              
-              <div className="flex items-center gap-1 text-[11px] font-semibold text-purple-600 dark:text-purple-400 mb-2">
-                <span>AI Role:</span>
-                <span className="underline decoration-[#7958F5]/40">{scenario.role}</span>
-              </div>
 
-              <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
+              <p className="text-[12px] font-medium text-[#5B3BD6] dark:text-[#C4B5FD] mb-2">
+                Role: {scenario.role}
+              </p>
+
+              <p className="text-[13px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
                 {scenario.description}
               </p>
             </div>
 
-            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#2B2363] flex items-center justify-between">
-              <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium truncate max-w-[200px]">
+            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#221C4D] flex items-center justify-between gap-3">
+              <span className="text-[12px] text-slate-400 dark:text-slate-500 truncate">
                 {scenario.objective}
               </span>
-              <span className="text-xs font-bold text-[#7958F5] group-hover:translate-x-0.5 transition-transform inline-flex items-center gap-1">
+              <span className="text-[12.5px] font-semibold text-[#7655F6] dark:text-[#b8a5ff] whitespace-nowrap shrink-0 group-hover:translate-x-0.5 transition-transform">
                 Start &rarr;
               </span>
             </div>

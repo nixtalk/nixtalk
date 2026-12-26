@@ -22,10 +22,10 @@ export const Badge: React.FC<BadgeProps> = ({
   };
 
   const variantStyles = {
-    neutral: 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700',
-    primary: 'bg-[#7958F5]/10 text-[#7958F5] dark:text-[#a58dff] border border-[#7958F5]/20',
-    blue: 'bg-[#3878F6]/10 text-[#3878F6] dark:text-[#7bb0ff] border border-[#3878F6]/20',
-    success: 'bg-[#24C58A]/10 text-[#1da674] dark:text-[#38e0a3] border border-[#24C58A]/20',
+    neutral: 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700',
+    primary: 'bg-[#7655F6]/10 text-[#6240E8] dark:text-[#b8a5ff] border border-[#7655F6]/20',
+    blue: 'bg-[#3878F6]/10 text-[#2563EB] dark:text-[#7bb0ff] border border-[#3878F6]/20',
+    success: 'bg-[#24C58A]/10 text-[#15803d] dark:text-[#38e0a3] border border-[#24C58A]/20',
     warning: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20',
     muted: 'bg-transparent text-slate-500 dark:text-slate-400 border-none px-0 py-0',
   };
@@ -40,7 +40,7 @@ export const Badge: React.FC<BadgeProps> = ({
             variant === 'success'
               ? 'bg-[#24C58A]'
               : variant === 'primary'
-              ? 'bg-[#7958F5]'
+              ? 'bg-[#7655F6]'
               : variant === 'blue'
               ? 'bg-[#3878F6]'
               : variant === 'warning'

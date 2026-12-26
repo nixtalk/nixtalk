@@ -3,7 +3,7 @@
  * Connect. Speak. Learn.
  */
 
-export type AppTab = 'chats' | 'rooms' | 'discover' | 'learn' | 'profile' | 'settings';
+export type AppTab = 'chats' | 'rooms' | 'discover' | 'learn' | 'coach' | 'profile' | 'settings';
 
 export type LanguageCode = 'es' | 'en' | 'ja' | 'fr' | 'de' | 'zh' | 'ko' | 'it' | 'pt';
 
@@ -314,10 +314,14 @@ export interface UserProfile {
   learnOnboardingCompleted?: boolean;
   learnEnglishLevel?: 'Beginner (A1-A2)' | 'Intermediate (B1-B2)' | 'Advanced (C1-C2)';
   learnGoals?: string[];
-  // Personal AI Translation preferences (distinct from target learning language)
+  // Personal AI Translation & Explanation preferences (distinct from target learning language)
+  explanationLanguage?: string;
+  explanationLanguageCode?: string;
   preferredTranslationLanguage?: string;
   preferredTranslationLanguageCode?: string;
   autoTranslateMessages?: boolean;
+  coachPersonality?: 'teacher' | 'friendly' | 'motivational' | 'direct' | 'playful' | 'enthusiastic' | 'calm';
+  defaultTeachingPreference?: 'smart_auto' | 'explanation_first' | 'practice_focused';
   // Accessibility & UI display preferences
   textSize?: 'normal' | 'large' | 'xl';
   reducedMotion?: boolean;

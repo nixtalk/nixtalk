@@ -19,25 +19,10 @@ import {
 import { auth } from './firebase';
 import { parseMediaError } from './mediaDeviceService';
 
-export interface LiveKitCallCallbacks {
-  onLocalStream?: (stream: MediaStream | null) => void;
-  onRemoteCameraStream: (stream: MediaStream | null) => void;
-  onRemoteScreenStream: (stream: MediaStream | null) => void;
-  onConnectionStateChange?: (state: 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'failed') => void;
-  onAudioPlaybackBlocked?: (blocked: boolean) => void;
-  onNetworkQualityChange?: (quality: 'HD' | 'Good' | 'Fair') => void;
-  onRemoteScreenShareEnded?: () => void;
-  onCameraStateChange?: (active: boolean, error?: string) => void;
-  onMicStateChange?: (active: boolean, error?: string) => void;
-  onRemoteAudioStateChange?: (receiving: boolean) => void;
-  onError?: (err: Error) => void;
-}
+import type { CallManagerCallbacks, CallTrackState } from './callTypes';
 
-export interface LiveKitTrackState {
-  enabled: boolean;
-  readyState: MediaStreamTrackState | 'none';
-  muted: boolean;
-}
+export type LiveKitCallCallbacks = CallManagerCallbacks;
+export type LiveKitTrackState = CallTrackState;
 
 export class LiveKitCallManager {
   private room: Room | null = null;

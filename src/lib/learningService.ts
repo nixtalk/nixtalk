@@ -20,6 +20,7 @@ import { CURATED_COURSES, MASTER_VOCABULARY_CATALOG, Course, Lesson } from './co
 import { getLanguageCode } from './languageUtils';
 import { consumeSseBuffer, CompanionMemoryNote } from './aiCoachStreamUtils';
 import {
+  AnyCoachPersonalityId,
   CoachPendingExercise,
   CoachSessionContext,
   CompanionMemoryProfile,
@@ -194,6 +195,12 @@ export interface AICoachReplyData {
   sessionSummaryNote?: string;
   memoryNote?: CompanionMemoryNote | null;
   detectedMood?: string;
+  detectedIntent?: string;
+  preferenceSuggestion?: {
+    learningLanguage?: string;
+    explanationLanguage?: string;
+    reason: string;
+  } | null;
 }
 
 export interface AIExplainData {
@@ -765,7 +772,7 @@ export interface CoachConversationItem {
   targetLanguage: string;
   level: string;
   topic: string;
-  personality?: 'enthusiastic' | 'calm' | 'playful';
+  personality?: AnyCoachPersonalityId;
   sessionContext?: CoachSessionContext;
   scenarioId?: string;
   scenarioTitle?: string;
@@ -804,7 +811,7 @@ export interface CoachMessageItem {
 
 export interface CoachMemoryProfile extends CompanionMemoryProfile {
   userId: string;
-  personality: 'enthusiastic' | 'calm' | 'playful';
+  personality: AnyCoachPersonalityId;
   frequentMistakes: string[];
   masteredWordsCount: number;
   lastActiveTopic?: string;
@@ -821,7 +828,7 @@ export async function createCoachConversation(
     targetLanguage: string;
     level: string;
     topic: string;
-    personality?: 'enthusiastic' | 'calm' | 'playful';
+    personality?: AnyCoachPersonalityId;
     sessionContext?: CoachSessionContext;
     scenarioId?: string;
     scenarioTitle?: string;
@@ -836,7 +843,7 @@ export async function createCoachConversation(
       targetLanguage: data.targetLanguage,
       level: data.level,
       topic: data.topic,
-      personality: data.personality || 'enthusiastic',
+      personality: data.personality || 'teacher',
       messageCount: 0,
       lastMessageSnippet: '',
       createdAt: serverTimestamp(),
@@ -1174,7 +1181,9 @@ export interface AICoachMessageParams {
   level: string;
   topic: string;
   nativeLanguage: string;
-  coachPersonality?: 'enthusiastic' | 'calm' | 'playful';
+  explanationLanguage?: string;
+  coachPersonality?: 'teacher' | 'friendly' | 'motivational' | 'direct' | 'playful' | 'enthusiastic' | 'calm';
+  defaultTeachingPreference?: 'smart_auto' | 'explanation_first' | 'practice_focused';
   knownMistakes?: string[];
   savedVocabulary?: Array<string | { word: string; meaning?: string; status?: string }>;
   recentGeneratedWords?: string[];
@@ -1794,7 +1803,7 @@ export async function generateDailyPlan(
     weakAreas?: string[];
     dueVocabCount?: number;
   }
-): Promise<{ configured: boolean; data?: PersonalLearningPlan; error?: string }> {
+): Promise<{ configured: boolean; persisted?: boolean; data?: PersonalLearningPlan; error?: string }> {
   const authHeaders = await getOptionalAuthHeaders(idToken);
   const res = await fetch('/api/ai/generate-daily-plan', {
     method: 'POST',
@@ -1808,6 +1817,51 @@ export async function generateDailyPlan(
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(json?.error || `Daily plan generation failed with status ${res.status}`);
+  }
+
+  // Fallback to client-side Firestore SDK (governed by firestore.rules isOwner) when
+  // server Admin SDK does not have IAM write access to the database.
+  if (
+    json?.configured &&
+    json?.persisted !== true &&
+    json?.data &&
+    params.userId &&
+    params.userId !== 'user_current'
+  ) {
+    try {
+      const stripUndefined = (val: any): any => {
+        if (Array.isArray(val)) return val.map(stripUndefined).filter(v => v !== undefined);
+        if (val && typeof val === 'object' && Object.getPrototypeOf(val) === Object.prototype) {
+          const out: Record<string, any> = {};
+          for (const [k, v] of Object.entries(val)) {
+            if (v !== undefined) out[k] = stripUndefined(v);
+          }
+          return out;
+        }
+        return val;
+      };
+      const safePlanId = String(json.data.id || params.planId || `plan_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const cleaned = stripUndefined(json.data);
+      const todayStr = new Date().toISOString().split('T')[0];
+      const docRef = doc(db, 'users', params.userId, 'dailyPlans', safePlanId);
+      await setDoc(
+        docRef,
+        {
+          ...cleaned,
+          id: safePlanId,
+          userId: params.userId,
+          date: cleaned.date || todayStr,
+          updatedAt: serverTimestamp(),
+          ...(params.planId ? {} : { createdAt: serverTimestamp() }),
+          isCompleted: false,
+        },
+        { merge: true }
+      );
+      json.persisted = true;
+      json.data = { ...json.data, id: safePlanId };
+    } catch (clientErr) {
+      console.warn('[Daily Plan]: Client Firestore save notice:', clientErr);
+    }
   }
 
   return json;

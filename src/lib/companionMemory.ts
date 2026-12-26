@@ -87,9 +87,128 @@ export function normalizeLearnLevel(rawLevel?: string | null, language = 'Englis
   return 'Beginner (A1-A2)';
 }
 
+export type CoachPersonalityId =
+  | 'teacher'
+  | 'friendly'
+  | 'motivational'
+  | 'direct'
+  | 'playful';
+
+export type LegacyCoachPersonalityId = 'enthusiastic' | 'calm' | 'playful';
+
+export type AnyCoachPersonalityId = CoachPersonalityId | LegacyCoachPersonalityId;
+
+export type DefaultTeachingPreference =
+  | 'smart_auto'
+  | 'explanation_first'
+  | 'practice_focused';
+
+export interface CoachPersonalityOption {
+  id: CoachPersonalityId;
+  label: string;
+  description: string;
+  recommended?: boolean;
+}
+
+export const COACH_PERSONALITY_OPTIONS: CoachPersonalityOption[] = [
+  {
+    id: 'teacher',
+    label: 'Teacher',
+    description: 'Clear, structured, patient guidance with practical examples.',
+    recommended: true,
+  },
+  {
+    id: 'friendly',
+    label: 'Friendly',
+    description: 'Warm, relaxed, and encouraging like a supportive partner.',
+  },
+  {
+    id: 'motivational',
+    label: 'Motivational',
+    description: 'Goal-focused encouragement that builds momentum and confidence.',
+  },
+  {
+    id: 'direct',
+    label: 'Direct',
+    description: 'Concise, clear answers and crisp corrections with minimal fluff.',
+  },
+  {
+    id: 'playful',
+    label: 'Playful',
+    description: 'Lighthearted, engaging, and memorable while staying accurate.',
+  },
+];
+
+export interface TeachingPreferenceOption {
+  id: DefaultTeachingPreference;
+  label: string;
+  description: string;
+  recommended?: boolean;
+}
+
+export const DEFAULT_TEACHING_PREFERENCE_OPTIONS: TeachingPreferenceOption[] = [
+  {
+    id: 'smart_auto',
+    label: 'Smart Auto',
+    description: 'Automatically adapts to whatever you ask in natural language.',
+    recommended: true,
+  },
+  {
+    id: 'explanation_first',
+    label: 'Explanation First',
+    description: 'Leans toward clear step-by-step explanations when requests are open-ended.',
+  },
+  {
+    id: 'practice_focused',
+    label: 'Practice Focused',
+    description: 'Leans toward interactive exercises and quick practice when requests are open-ended.',
+  },
+];
+
+/**
+ * Normalizes current and legacy coach personality identifiers into one of the 5 NixCoach 2.0 personalities.
+ */
+export function normalizeCoachPersonality(raw: unknown): CoachPersonalityId {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (
+    value === 'teacher' ||
+    value === 'friendly' ||
+    value === 'motivational' ||
+    value === 'direct' ||
+    value === 'playful'
+  ) {
+    return value;
+  }
+  if (value === 'enthusiastic') return 'friendly';
+  if (value === 'calm') return 'teacher';
+  return 'teacher';
+}
+
+/**
+ * Maps any NixCoach personality into the compact visual mood used by AnimatedNixRobot.
+ */
+export function toRobotVisualPersonality(raw: unknown): 'enthusiastic' | 'calm' | 'playful' {
+  const normalized = normalizeCoachPersonality(raw);
+  if (normalized === 'playful') return 'playful';
+  if (normalized === 'teacher' || normalized === 'direct') return 'calm';
+  return 'enthusiastic';
+}
+
+/**
+ * Normalizes optional default teaching preference (defaults to 'smart_auto').
+ */
+export function normalizeDefaultTeachingPreference(raw: unknown): DefaultTeachingPreference {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (value === 'explanation_first' || value === 'practice_focused' || value === 'smart_auto') {
+    return value;
+  }
+  return 'smart_auto';
+}
+
 export interface CompanionMemoryProfile {
   userId: string;
-  personality: 'enthusiastic' | 'calm' | 'playful';
+  personality: AnyCoachPersonalityId;
+  defaultTeachingPreference?: DefaultTeachingPreference;
   frequentMistakes: string[];
   masteredWordsCount: number;
   lastActiveTopic?: string;
@@ -279,10 +398,11 @@ export function normalizeCompanionMemory(
   raw: Partial<CompanionMemoryProfile> | Record<string, any> | null | undefined,
   userId: string
 ): CompanionMemoryProfile {
-  const personality =
-    raw?.personality === 'calm' || raw?.personality === 'playful'
-      ? raw.personality
-      : 'enthusiastic';
+  const personality: CoachPersonalityId = normalizeCoachPersonality(raw?.personality);
+  const defaultTeachingPreference: DefaultTeachingPreference | undefined =
+    raw?.defaultTeachingPreference
+      ? normalizeDefaultTeachingPreference(raw.defaultTeachingPreference)
+      : undefined;
 
   const conversationSummaries: Record<string, string> = {};
   if (raw?.conversationSummaries && typeof raw.conversationSummaries === 'object') {
@@ -315,6 +435,7 @@ export function normalizeCompanionMemory(
   return {
     userId,
     personality,
+    defaultTeachingPreference,
     frequentMistakes: normalizeStringArray(raw?.frequentMistakes, 12),
     masteredWordsCount:
       typeof raw?.masteredWordsCount === 'number' && Number.isFinite(raw.masteredWordsCount)

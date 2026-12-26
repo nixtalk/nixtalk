@@ -16,6 +16,8 @@ import type {
   RoomDisconnectCallbackParams,
 } from './src/lib/realtimeWs';
 import firebaseConfig from './firebase-applet-config.json';
+import { resolveFirebaseAdminConfig } from './server/firebaseAdminConfig';
+import { createCorsMiddleware, parseAllowedOrigins } from './server/corsConfig';
 
 dotenv.config();
 
@@ -26,11 +28,14 @@ const EMPTY_ROOM_GRACE_MS = 3 * 60 * 1000; // 3 minutes
 const HOST_DISCONNECT_GRACE_MS = 10 * 60 * 1000; // 10 minutes
 const PRESENCE_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
 
+const resolvedFirebaseAdmin = resolveFirebaseAdminConfig(firebaseConfig);
+
 const adminApp = getApps().length > 0
   ? getApps()[0]
   : initializeApp({
-      projectId: firebaseConfig.projectId,
-      storageBucket: firebaseConfig.storageBucket,
+      ...(resolvedFirebaseAdmin.credential ? { credential: resolvedFirebaseAdmin.credential } : {}),
+      projectId: resolvedFirebaseAdmin.projectId,
+      storageBucket: resolvedFirebaseAdmin.storageBucket,
     });
 
 export function getConfiguredAdminApp() {
@@ -99,10 +104,13 @@ function fetchServerRuntimeDeps() {
       retryWithBackoff: geminiRetry.retryWithBackoff,
       resolveConfiguredFallbackModel: geminiRetry.resolveConfiguredFallbackModel,
       normalizeCoachSessionContext: companionMemory.normalizeCoachSessionContext,
+      normalizeCoachPersonality: companionMemory.normalizeCoachPersonality,
+      normalizeDefaultTeachingPreference: companionMemory.normalizeDefaultTeachingPreference,
       normalizeCompanionMemory: companionMemory.normalizeCompanionMemory,
       recordMistakeEvidence: companionMemory.recordMistakeEvidence,
       recordSuccessEvidence: companionMemory.recordSuccessEvidence,
       upsertCompanionMemoryItem: companionMemory.upsertCompanionMemoryItem,
+      detectPreferenceChangeRequest: personalTeacher.detectPreferenceChangeRequest,
       findMatchingAcademyGrammarTopics: personalTeacher.findMatchingAcademyGrammarTopics,
       formatPersonalLearningContextForPrompt: personalTeacher.formatPersonalLearningContextForPrompt,
       resolveEffectiveTeachingMode: personalTeacher.resolveEffectiveTeachingMode,
@@ -296,10 +304,13 @@ export async function createApp(options: ServerAppOptions = {}) {
     retryWithBackoff,
     resolveConfiguredFallbackModel,
     normalizeCoachSessionContext,
+    normalizeCoachPersonality,
+    normalizeDefaultTeachingPreference,
     normalizeCompanionMemory,
     recordMistakeEvidence,
     recordSuccessEvidence,
     upsertCompanionMemoryItem,
+    detectPreferenceChangeRequest,
     findMatchingAcademyGrammarTopics,
     formatPersonalLearningContextForPrompt,
     resolveEffectiveTeachingMode,
@@ -331,6 +342,8 @@ export async function createApp(options: ServerAppOptions = {}) {
   });
 
   const app = express();
+  app.set('trust proxy', 1);
+  app.use(createCorsMiddleware(parseAllowedOrigins()));
 
   app.use(
     express.json({
@@ -359,7 +372,7 @@ export async function createApp(options: ServerAppOptions = {}) {
   const getDb = () =>
     options.firestore !== undefined
       ? options.firestore
-      : getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
+      : getFirestore(adminApp, resolvedFirebaseAdmin.firestoreDatabaseId);
 
   let adminFirestoreDenied = false;
   let adminFirestoreTimedOutUntil = 0;
@@ -680,7 +693,7 @@ export async function createApp(options: ServerAppOptions = {}) {
         .split('/')
         .map(seg => encodeURIComponent(seg))
         .join('/');
-      const perPage = Math.min(Math.max(1, pageSize), 100);
+      const perPage = Math.min(Math.max(1, pageSize), 50);
       const collected: Array<{ id: string; data: Record<string, any> }> = [];
       let nextPageToken: string | undefined;
 
@@ -698,7 +711,15 @@ export async function createApp(options: ServerAppOptions = {}) {
         });
         if (restRes.status === 404) return collected;
         if (restRes.status === 403) {
-          const deniedErr: any = new Error('Forbidden: Permission denied reading Firestore collection.');
+          const errBody: any = await restRes.json().catch(() => null);
+          const remoteMsg =
+            typeof errBody?.error?.message === 'string' && errBody.error.message.trim()
+              ? errBody.error.message.trim()
+              : '';
+          const detailSuffix = remoteMsg ? ` (${colPath}: ${remoteMsg})` : ` (${colPath})`;
+          const deniedErr: any = new Error(
+            `Forbidden: Permission denied reading Firestore collection.${detailSuffix}`
+          );
           deniedErr.statusCode = 403;
           throw deniedErr;
         }
@@ -786,12 +807,15 @@ export async function createApp(options: ServerAppOptions = {}) {
     hostUid: string,
     idToken: string
   ): Promise<Array<{ id: string; data: Record<string, any> }>> {
-    const db = getDb();
+    const db = canTryAdminFirestore(Boolean(idToken));
     if (db) {
       try {
         const snapshot = await db.collection('rooms').where('hostUserId', '==', hostUid).get();
         return snapshot.docs.map(d => ({ id: d.id, data: d.data() || {} }));
-      } catch {
+      } catch (adminErr: any) {
+        if (options.firestore === undefined && isAdminPermissionDenied(adminErr)) {
+          adminFirestoreDenied = true;
+        }
         // Fall through to caller-authenticated Firestore REST query
       }
     }
@@ -2508,7 +2532,9 @@ export async function createApp(options: ServerAppOptions = {}) {
         level = 'Intermediate (B1-B2)',
         topic = 'Everyday conversation',
         nativeLanguage = 'English',
-        coachPersonality = 'enthusiastic',
+        explanationLanguage,
+        coachPersonality = 'teacher',
+        defaultTeachingPreference = 'smart_auto',
         knownMistakes = [],
         savedVocabulary = [],
         recentGeneratedWords = [],
@@ -2524,6 +2550,12 @@ export async function createApp(options: ServerAppOptions = {}) {
         examContext,
       } = req.body || {};
       targetLanguage = reqTargetLang;
+      const effectiveExplanationLang =
+        typeof explanationLanguage === 'string' && explanationLanguage.trim()
+          ? explanationLanguage.trim()
+          : nativeLanguage || 'English';
+      const normalizedPersonality = normalizeCoachPersonality(coachPersonality);
+      const normalizedTeachingPref = normalizeDefaultTeachingPreference(defaultTeachingPreference);
 
       if (!ai) {
         return res.status(503).json({
@@ -2592,7 +2624,14 @@ export async function createApp(options: ServerAppOptions = {}) {
         message: lastUserMsg,
         sessionContext: normalizedSessionCtx,
         hasScenario: Boolean(scenario),
+        hasExamContext: Boolean(examContext),
+        defaultTeachingPreference: normalizedTeachingPref,
       });
+      const preferenceSuggestion = detectPreferenceChangeRequest(
+        lastUserMsg,
+        targetLanguage,
+        effectiveExplanationLang
+      );
       const matchedTopics = findMatchingAcademyGrammarTopics(
         `${lastUserMsg} ${topic || ''} ${normalizedSessionCtx?.currentTopic || ''}`,
         personalContext?.academyLevel,
@@ -2603,9 +2642,12 @@ export async function createApp(options: ServerAppOptions = {}) {
         targetLanguage,
         level,
         topic,
-        nativeLanguage,
+        nativeLanguage: effectiveExplanationLang,
+        explanationLanguage: effectiveExplanationLang,
         messages: recentMessages,
-        coachPersonality,
+        coachPersonality: normalizedPersonality,
+        defaultTeachingPreference: normalizedTeachingPref,
+        detectedIntent: resolvedMode.intent,
         knownMistakes,
         savedVocabulary,
         recentGeneratedWords,
@@ -2626,9 +2668,12 @@ export async function createApp(options: ServerAppOptions = {}) {
         targetLanguage,
         level,
         topic,
-        nativeLanguage,
+        nativeLanguage: effectiveExplanationLang,
+        explanationLanguage: effectiveExplanationLang,
         messages: recentMessages,
-        coachPersonality,
+        coachPersonality: normalizedPersonality,
+        defaultTeachingPreference: normalizedTeachingPref,
+        detectedIntent: resolvedMode.intent,
         knownMistakes,
         savedVocabulary,
         recentGeneratedWords,
@@ -2656,6 +2701,7 @@ export async function createApp(options: ServerAppOptions = {}) {
             systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: COACH_RESPONSE_SCHEMA,
+            maxOutputTokens: 2048,
           };
           if (modelName === GEMINI_MODEL) {
             config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
@@ -2769,7 +2815,24 @@ export async function createApp(options: ServerAppOptions = {}) {
         });
       }
 
-      const parsedValidation = validateStructuredCoachPayload(response.text);
+      let parsedValidation = validateStructuredCoachPayload(response.text);
+      if (
+        parsedValidation.ok === false &&
+        parsedValidation.malformed &&
+        secondaryModelToUse &&
+        secondaryModelToUse !== primaryModelToUse &&
+        !currentController.signal.aborted
+      ) {
+        console.warn(`[AI Coach]: Malformed JSON from ${primaryModelToUse}; attempting single backup call to ${secondaryModelToUse}`);
+        try {
+          const backupResp = await invokeModel(secondaryModelToUse);
+          if (backupResp?.text) {
+            parsedValidation = validateStructuredCoachPayload(backupResp.text);
+          }
+        } catch (backupErr) {
+          console.warn('[AI Coach]: Backup call after malformed JSON failed:', (backupErr as any)?.message || backupErr);
+        }
+      }
       if (parsedValidation.ok === false) {
         return res.status(502).json({
           configured: true,
@@ -2781,6 +2844,8 @@ export async function createApp(options: ServerAppOptions = {}) {
       const validatedPayload: StructuredCoachPayload = {
         ...parsedValidation.data,
         teachingMode: parsedValidation.data.teachingMode || resolvedMode.mode,
+        detectedIntent: resolvedMode.intent,
+        preferenceSuggestion: preferenceSuggestion || null,
         recommendedActions: validateCoachRecommendedActions(
           parsedValidation.data.recommendedActions,
           matchedTopics,
@@ -2893,7 +2958,9 @@ export async function createApp(options: ServerAppOptions = {}) {
         level = 'Intermediate (B1-B2)',
         topic = 'Everyday conversation',
         nativeLanguage = 'English',
-        coachPersonality = 'enthusiastic',
+        explanationLanguage,
+        coachPersonality = 'teacher',
+        defaultTeachingPreference = 'smart_auto',
         knownMistakes = [],
         savedVocabulary = [],
         recentGeneratedWords = [],
@@ -2908,6 +2975,12 @@ export async function createApp(options: ServerAppOptions = {}) {
         analytics,
         examContext,
       } = req.body || {};
+      const effectiveExplanationLang =
+        typeof explanationLanguage === 'string' && explanationLanguage.trim()
+          ? explanationLanguage.trim()
+          : nativeLanguage || 'English';
+      const normalizedPersonality = normalizeCoachPersonality(coachPersonality);
+      const normalizedTeachingPref = normalizeDefaultTeachingPreference(defaultTeachingPreference);
 
       if (!ai) {
         return res.status(503).json({
@@ -2999,7 +3072,14 @@ export async function createApp(options: ServerAppOptions = {}) {
         message: lastUserMsg,
         sessionContext: normalizedSessionCtx,
         hasScenario: Boolean(scenario),
+        hasExamContext: Boolean(examContext),
+        defaultTeachingPreference: normalizedTeachingPref,
       });
+      const preferenceSuggestion = detectPreferenceChangeRequest(
+        lastUserMsg,
+        targetLanguage,
+        effectiveExplanationLang
+      );
       const matchedTopics = findMatchingAcademyGrammarTopics(
         `${lastUserMsg} ${topic || ''} ${normalizedSessionCtx?.currentTopic || ''}`,
         personalContext?.academyLevel,
@@ -3010,9 +3090,12 @@ export async function createApp(options: ServerAppOptions = {}) {
         targetLanguage,
         level,
         topic,
-        nativeLanguage,
+        nativeLanguage: effectiveExplanationLang,
+        explanationLanguage: effectiveExplanationLang,
         messages: recentMessages,
-        coachPersonality,
+        coachPersonality: normalizedPersonality,
+        defaultTeachingPreference: normalizedTeachingPref,
+        detectedIntent: resolvedMode.intent,
         knownMistakes,
         savedVocabulary,
         recentGeneratedWords,
@@ -3033,9 +3116,12 @@ export async function createApp(options: ServerAppOptions = {}) {
         targetLanguage,
         level,
         topic,
-        nativeLanguage,
+        nativeLanguage: effectiveExplanationLang,
+        explanationLanguage: effectiveExplanationLang,
         messages: recentMessages,
-        coachPersonality,
+        coachPersonality: normalizedPersonality,
+        defaultTeachingPreference: normalizedTeachingPref,
+        detectedIntent: resolvedMode.intent,
         knownMistakes,
         savedVocabulary,
         recentGeneratedWords,
@@ -3101,6 +3187,7 @@ export async function createApp(options: ServerAppOptions = {}) {
             systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: COACH_RESPONSE_SCHEMA,
+            maxOutputTokens: 2048,
           };
           if (modelName === GEMINI_MODEL) {
             config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
@@ -3135,6 +3222,13 @@ export async function createApp(options: ServerAppOptions = {}) {
             armAttemptTimer(chunkIdleTimeoutMs);
 
             accumulatedText += chunkText;
+            if (accumulatedText.length > 65_536) {
+              attemptController.abort();
+              throw Object.assign(new Error('AI Coach response exceeded safe size limit.'), {
+                statusCode: 502,
+                retryable: true,
+              });
+            }
             if (emitDeltas) {
               const partialReply = extractPartialReplyFromJsonStream(accumulatedText);
               if (partialReply.length > lastEmittedReply.length) {
@@ -3181,6 +3275,7 @@ export async function createApp(options: ServerAppOptions = {}) {
             systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: COACH_RESPONSE_SCHEMA,
+            maxOutputTokens: 2048,
           };
           if (modelName === GEMINI_MODEL) {
             config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
@@ -3429,6 +3524,8 @@ export async function createApp(options: ServerAppOptions = {}) {
         const enrichedFinalData: StructuredCoachPayload = {
           ...finalData,
           teachingMode: finalData.teachingMode || resolvedMode.mode,
+          detectedIntent: resolvedMode.intent,
+          preferenceSuggestion: preferenceSuggestion || null,
           recommendedActions: validateCoachRecommendedActions(
             finalData.recommendedActions,
             matchedTopics,
@@ -4754,13 +4851,39 @@ Rules:
           : `plan_${Date.now()}`;
       const todayStr = new Date().toISOString().split('T')[0];
 
+      const stripUndefinedDeep = (value: any): any => {
+        if (Array.isArray(value)) {
+          return value.map(stripUndefinedDeep).filter(v => v !== undefined);
+        }
+        if (
+          value &&
+          typeof value === 'object' &&
+          Object.getPrototypeOf(value) === Object.prototype
+        ) {
+          const cleaned: Record<string, any> = {};
+          for (const [key, val] of Object.entries(value)) {
+            if (val !== undefined) {
+              cleaned[key] = stripUndefinedDeep(val);
+            }
+          }
+          return cleaned;
+        }
+        return value;
+      };
+
+      const firestorePlanData = stripUndefinedDeep(sanitizedPlan);
+      delete firestorePlanData.id;
+
+      let persisted = false;
       try {
-        const db = getDb();
+        const db = canTryAdminFirestore(true);
         if (db) {
           if (typeof requestedPlanId === 'string' && requestedPlanId.trim()) {
-            await db.doc(`users/${userId}/dailyPlans/${requestedPlanId.trim()}`).set(
+            const safeRequestedId = requestedPlanId.trim();
+            await db.doc(`users/${userId}/dailyPlans/${safeRequestedId}`).set(
               {
-                ...sanitizedPlan,
+                ...firestorePlanData,
+                id: safeRequestedId,
                 userId,
                 date: todayStr,
                 updatedAt: FieldValue.serverTimestamp(),
@@ -4768,10 +4891,10 @@ Rules:
               },
               { merge: true }
             );
-            planId = requestedPlanId.trim();
+            planId = safeRequestedId;
           } else {
             const docRef = await db.collection(`users/${userId}/dailyPlans`).add({
-              ...sanitizedPlan,
+              ...firestorePlanData,
               userId,
               date: todayStr,
               createdAt: FieldValue.serverTimestamp(),
@@ -4779,12 +4902,17 @@ Rules:
             });
             planId = docRef.id;
           }
+          persisted = true;
         }
-      } catch (dbErr) {
-        console.warn('[Daily Plan]: Firestore save notice:', dbErr);
+      } catch (dbErr: any) {
+        if (options.firestore === undefined && isAdminPermissionDenied(dbErr)) {
+          adminFirestoreDenied = true;
+        } else {
+          console.warn('[Daily Plan]: Firestore save notice:', dbErr);
+        }
       }
 
-      return res.json({ configured: true, data: { ...sanitizedPlan, id: planId } });
+      return res.json({ configured: true, persisted, data: { ...sanitizedPlan, id: planId } });
     } catch (err: any) {
       const classified = classifyGeminiError(err);
       console.error('[Daily Plan Error]:', classified.rawMessage);
@@ -5957,8 +6085,10 @@ Rules:
   }
 
   // Run cleanup worker every 2 minutes in active runtime
+  let cleanupWorkerTimer: ReturnType<typeof setInterval> | null = null;
   if (!options.disableBackgroundWorkers) {
-    setInterval(processPendingCleanups, 2 * 60 * 1000);
+    cleanupWorkerTimer = setInterval(processPendingCleanups, 2 * 60 * 1000);
+    cleanupWorkerTimer.unref?.();
   }
 
   app.post('/api/rooms/audit-and-cleanup-my-rooms', async (req, res) => {
@@ -5976,7 +6106,7 @@ Rules:
         });
       }
 
-      const db = getDb();
+      const db = canTryAdminFirestore(Boolean(idToken));
       let ownedRooms: Array<{ id: string; data: Record<string, any> }> = [];
       let usedRestFallback = false;
 
@@ -5985,6 +6115,9 @@ Rules:
           const snapshot = await db.collection('rooms').where('hostUserId', '==', uid).get();
           ownedRooms = snapshot.docs.map(d => ({ id: d.id, data: d.data() || {} }));
         } catch (adminErr: any) {
+          if (options.firestore === undefined && isAdminPermissionDenied(adminErr)) {
+            adminFirestoreDenied = true;
+          }
           if (!isAdminPermissionError(adminErr)) {
             throw adminErr;
           }
@@ -6314,7 +6447,7 @@ Rules:
         });
       }
 
-      const db = getDb();
+      const db = canTryAdminFirestore(Boolean(authUser.token));
       const nowDate = new Date(getNow());
       let updatedViaAdmin = false;
 
@@ -6334,8 +6467,11 @@ Rules:
             });
           }
           updatedViaAdmin = true;
-        } catch (adminErr) {
-          console.warn('[Room Close]: Admin write fallback to REST:', (adminErr as any)?.message);
+        } catch (adminErr: any) {
+          if (options.firestore === undefined && isAdminPermissionDenied(adminErr)) {
+            adminFirestoreDenied = true;
+          }
+          console.warn('[Room Close]: Admin write fallback to REST:', adminErr?.message);
         }
       }
 
@@ -7177,6 +7313,60 @@ Rules:
     paymentWebhookSecrets: options.paymentWebhookSecrets,
     isProduction,
   });
+
+  if (!isProduction) {
+    try {
+      const [ledgerMod, domainMod, paddleMod, purchaseMod, routesMod] = await Promise.all([
+        import('./server/previewFinancial/ledgerAdapter'),
+        import('./server/previewFinancial/domainService'),
+        import('./server/previewFinancial/paddleSandboxAdapter'),
+        import('./server/previewFinancial/diamondPurchaseService'),
+        import('./server/previewFinancial/previewFinancialRoutes'),
+      ]);
+      const previewNs = process.env.PREVIEW_FINANCIAL_NAMESPACE || 'preview_nixtalk_v1';
+      const blnkUrl = (process.env.BLNK_API_URL || '').trim();
+      const blnkKey = (process.env.BLNK_API_KEY || '').trim();
+      const previewLedger =
+        blnkUrl && blnkKey
+          ? new ledgerMod.BlnkHttpLedgerAdapter({
+              baseUrl: blnkUrl,
+              apiKey: blnkKey,
+              ledgerId: (process.env.BLNK_LEDGER_ID || '').trim() || undefined,
+              namespace: previewNs,
+            })
+          : new ledgerMod.IsolatedPreviewDoubleEntryLedger({
+              namespace: previewNs,
+              getNow,
+            });
+      const previewDomain = new domainMod.PreviewFinancialDomainService(previewLedger);
+      const previewPaddle = new paddleMod.PaddleSandboxProcessor(previewLedger);
+      const previewPurchases = new purchaseMod.PreviewDiamondPurchaseService(
+        previewLedger,
+        previewDomain,
+        {
+          paddleVirtualCurrencyWrittenApproval: false,
+          getNow,
+        }
+      );
+
+      routesMod.registerPreviewFinancialRoutes({
+        app,
+        ledger: previewLedger,
+        domain: previewDomain,
+        paddle: previewPaddle,
+        purchases: previewPurchases,
+        isProduction: false,
+        requireAuthUser: async (req, res) => {
+          const authUser = await requireAuthUser(req, res);
+          if (!authUser) return null;
+          return { uid: authUser.uid, isAdmin: Boolean(authUser.decoded?.admin) };
+        },
+        enforceRateLimit,
+      });
+    } catch (err: any) {
+      console.warn('[NixTalk Preview Financial] Failed to mount preview routes:', err?.message || err);
+    }
+  }
 
   registerDiscoverRoutes({
     app,
@@ -8949,7 +9139,23 @@ Rules:
   });
 
   app.get('/api/health', (_req, res) => {
-    return res.status(200).json({ ok: true, status: 'ok', timestamp: getNow() });
+    const dailyCfg = getDailyConfig();
+    const cloudinaryCfg = getCloudinaryConfig();
+    return res.status(200).json({
+      ok: true,
+      status: 'ok',
+      timestamp: getNow(),
+      uptimeSec: Math.round(process.uptime()),
+      environment: process.env.NODE_ENV || 'development',
+      voiceProviderDefault: (process.env.VOICE_PROVIDER_DEFAULT || 'daily').trim().toLowerCase(),
+      services: {
+        dailyConfigured: Boolean(dailyCfg.configured),
+        cloudinaryConfigured: Boolean(
+          cloudinaryCfg.cloudName && cloudinaryCfg.apiKey && cloudinaryCfg.apiSecret
+        ),
+        firebaseAdminMode: resolvedFirebaseAdmin.mode,
+      },
+    });
   });
 
   // ----------------------------------------------------
@@ -9004,6 +9210,21 @@ Rules:
     handleServerRoomDisconnectCleanup,
   };
 
+  app.locals.shutdown = async () => {
+    if (cleanupWorkerTimer) {
+      clearInterval(cleanupWorkerTimer);
+      cleanupWorkerTimer = null;
+    }
+    if (activeWsController) {
+      try {
+        await activeWsController.close();
+      } catch (err) {
+        console.warn('[WS Shutdown Notice]:', err);
+      }
+      activeWsController = null;
+    }
+  };
+
   return app;
 }
 
@@ -9027,8 +9248,17 @@ function resolveListenConfig(): { port: number; host: string } {
       cliHost = arg.slice('--host='.length);
     }
   }
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  const defaultAppPort = Number(process.env.DEFAULT_APP_PORT);
+  const fallbackPort =
+    Number.isFinite(envPort) && envPort > 0 && !(Number.isFinite(nginxPort) && envPort === nginxPort)
+      ? envPort
+      : Number.isFinite(defaultAppPort) && defaultAppPort > 0
+      ? defaultAppPort
+      : 3000;
   return {
-    port: cliPort ?? Number(process.env.PORT || 3000),
+    port: cliPort ?? fallbackPort,
     host: cliHost || process.env.HOST || '0.0.0.0',
   };
 }
@@ -9086,6 +9316,31 @@ export async function startServer() {
   try {
     const app = await appPromise;
     app.locals.attachRealtimeWs?.(httpServer);
+
+    let shuttingDown = false;
+    const handleGracefulShutdown = (signal: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`Received ${signal}; shutting down NixTalk server gracefully...`);
+
+      const forceTimer = setTimeout(() => {
+        console.warn('Graceful shutdown timed out after 10s; forcing exit.');
+        process.exit(1);
+      }, 10_000);
+      forceTimer.unref?.();
+
+      Promise.resolve(app.locals.shutdown?.())
+        .catch(() => {})
+        .finally(() => {
+          httpServer.close(() => {
+            clearTimeout(forceTimer);
+            process.exit(0);
+          });
+        });
+    };
+
+    process.once('SIGTERM', () => handleGracefulShutdown('SIGTERM'));
+    process.once('SIGINT', () => handleGracefulShutdown('SIGINT'));
   } catch (err) {
     httpServer.close();
     throw err;

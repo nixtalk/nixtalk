@@ -1312,7 +1312,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       Explanation Language
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Language used for grammar and vocabulary explanations
+                      Language used for grammar, NixCoach explanations, and default translations
                     </p>
                   </div>
                   <select
@@ -1320,10 +1320,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     value={explanationLanguage}
                     onChange={e => {
                       const nextExp = e.target.value;
-                      setExplanationLanguage(nextExp);
+                      const selected = resolveSupportedLanguage(nextExp);
+                      const nextName = selected?.name || nextExp;
+                      const nextCode = selected?.code || getLanguageCode(nextName);
+                      setExplanationLanguage(nextName);
+                      setPreferredTranslationLanguage(nextName);
                       handleSavePreference({
-                        explanationLanguage: nextExp,
-                        explanationLanguageCode: getLanguageCode(nextExp),
+                        explanationLanguage: nextName,
+                        explanationLanguageCode: nextCode,
+                        preferredTranslationLanguage: nextName,
+                        preferredTranslationLanguageCode: nextCode,
                       } as any);
                     }}
                     className="min-h-[44px] text-xs px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white w-full sm:w-auto"
@@ -1343,7 +1349,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       <span>Translation Language</span>
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Language for translating chat and room messages
+                      Shared default for translating chat and room messages (can be overridden per room)
                     </p>
                   </div>
                   <select
@@ -1354,7 +1360,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       const nextName = selected?.name || e.target.value;
                       const nextCode = selected?.code || 'en';
                       setPreferredTranslationLanguage(nextName);
+                      setExplanationLanguage(nextName);
                       handleSavePreference({
+                        explanationLanguage: nextName,
+                        explanationLanguageCode: nextCode,
                         preferredTranslationLanguage: nextName,
                         preferredTranslationLanguageCode: nextCode,
                       });

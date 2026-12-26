@@ -1,5 +1,5 @@
 import React from 'react';
-import { Languages, Sun, Moon, ArrowLeft, Bell } from 'lucide-react';
+import { Languages, Sun, Moon, ArrowLeft, Bell, Menu } from 'lucide-react';
 import { AppTab } from '../../types';
 import { useTheme } from '../../context/ThemeContext';
 
@@ -16,6 +16,7 @@ export interface MobileShellOverride {
 interface MobileTopBarProps {
   activeTab: AppTab;
   onBack?: () => void;
+  onOpenMenu?: () => void;
   titleOverride?: string;
   subtitleOverride?: string;
   rightAction?: React.ReactNode;
@@ -28,6 +29,7 @@ interface MobileTopBarProps {
 export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   activeTab,
   onBack,
+  onOpenMenu,
   titleOverride,
   subtitleOverride,
   rightAction,
@@ -44,30 +46,44 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
     rooms: 'Voice Rooms',
     discover: 'Discover',
     learn: 'Learn',
+    coach: 'Nix AI Coach',
     profile: 'Profile',
     settings: 'Settings',
   };
 
   return (
-    <header className="md:hidden shrink-0 z-40 pt-safe bg-white/95 dark:bg-[#18143F]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-[#2B2363]/80 px-3 min-h-[3.25rem] flex items-center justify-between gap-2 select-none">
+    <header className="md:hidden shrink-0 z-40 pt-safe bg-white/95 dark:bg-[#161238]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-[#2A225E] px-3 min-h-[3.25rem] flex items-center justify-between gap-2 select-none">
       <div className="flex items-center gap-2 min-w-0 flex-1">
         {onBack ? (
           <button
             type="button"
             onClick={onBack}
-            className="w-11 h-11 -ml-1.5 rounded-xl flex items-center justify-center text-[#25213D] dark:text-slate-100 active:bg-[#F5F3FF] dark:active:bg-[#221B54] transition-colors cursor-pointer shrink-0"
+            className="w-10 h-10 -ml-1 rounded-lg flex items-center justify-center text-[#1F1B35] dark:text-slate-100 active:bg-slate-100 dark:active:bg-[#1D1847] transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7551E8]"
             aria-label="Back"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
         ) : (
-          <div className="w-8 h-8 rounded-xl bg-[#7655F6] flex items-center justify-center text-white shrink-0 shadow-xs shadow-[#7655F6]/25">
-            <Languages className="w-4 h-4" />
-          </div>
+          <>
+            {onOpenMenu && (
+              <button
+                type="button"
+                onClick={onOpenMenu}
+                className="w-10 h-10 -ml-1 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1D1847] transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7551E8]"
+                aria-label="Open navigation menu"
+                title="Open menu"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            )}
+            <div className="w-8 h-8 rounded-lg bg-[#7551E8] flex items-center justify-center text-white shrink-0">
+              <Languages className="w-[17px] h-[17px]" strokeWidth={2.2} />
+            </div>
+          </>
         )}
 
         <div className="min-w-0 flex-1">
-          <h1 className="text-[17px] font-bold text-[#25213D] dark:text-white tracking-tight truncate leading-tight">
+          <h1 className="text-[16px] font-bold text-[#1F1B35] dark:text-white tracking-tight truncate leading-tight">
             {titleOverride || tabTitles[activeTab]}
           </h1>
           {subtitleOverride && (

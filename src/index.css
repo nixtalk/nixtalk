@@ -21,6 +21,32 @@
   --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
+:root {
+  --nt-canvas: #F8FAFC;
+  --nt-surface: #FFFFFF;
+  --nt-surface-subtle: #F4F5F8;
+  --nt-border: #E5E7EB;
+  --nt-border-subtle: #EEF0F4;
+  --nt-ink: #1F1B35;
+  --nt-muted: #64748B;
+  --nt-brand: #7655F6;
+  --nt-brand-hover: #6240E8;
+  --nt-brand-soft: #F3F0FF;
+}
+
+.dark {
+  --nt-canvas: #0E0B26;
+  --nt-surface: #161238;
+  --nt-surface-subtle: #1D1847;
+  --nt-border: #2A225E;
+  --nt-border-subtle: #221C4D;
+  --nt-ink: #F8FAFC;
+  --nt-muted: #94A3B8;
+  --nt-brand: #7655F6;
+  --nt-brand-hover: #8B6FF8;
+  --nt-brand-soft: rgba(118, 85, 246, 0.16);
+}
+
 @layer base {
   html,
   body,
@@ -30,13 +56,22 @@
     overflow-x: hidden;
     overscroll-behavior-y: none;
     -webkit-tap-highlight-color: transparent;
-    color: #25213D;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    background-color: var(--nt-canvas);
+    color: var(--nt-ink);
   }
 
   .dark html,
   .dark body,
   .dark #root {
-    color: #f8fafc;
+    color: var(--nt-ink);
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
   }
 
   button,
@@ -44,6 +79,28 @@
   select,
   [role="button"] {
     touch-action: manipulation;
+  }
+}
+
+@layer components {
+  /* Standardized SaaS page content container for consistent alignment across screens */
+  .nt-container {
+    width: 100%;
+    max-width: 72rem; /* 1152px — matches max-w-6xl */
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  /* Single-elevation flat bordered surface card */
+  .nt-card {
+    background-color: var(--nt-surface);
+    border: 1px solid var(--nt-border);
+    border-radius: 1rem;
+  }
+
+  /* Consistent hairline divider */
+  .nt-divider {
+    border-color: var(--nt-border-subtle);
   }
 }
 
@@ -152,6 +209,147 @@
   animation: learning-float-gentle 6s ease-in-out infinite;
 }
 
+/* NixCoach interactive mascot animations (compositor-only, GPU friendly) */
+@keyframes nix-robot-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -5px, 0);
+  }
+}
+
+@keyframes nix-robot-float-welcome {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  30% {
+    transform: translate3d(0, -6px, 0) rotate(-1.5deg);
+  }
+  70% {
+    transform: translate3d(0, -3px, 0) rotate(1.5deg);
+  }
+}
+
+@keyframes nix-robot-float-thinking {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(2deg);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0) rotate(3.2deg);
+  }
+}
+
+@keyframes nix-robot-shadow {
+  0%,
+  100% {
+    transform: scaleX(1);
+    opacity: 0.22;
+  }
+  50% {
+    transform: scaleX(0.84);
+    opacity: 0.13;
+  }
+}
+
+@keyframes nix-robot-wave {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  18% {
+    transform: rotate(-18deg);
+  }
+  36% {
+    transform: rotate(10deg);
+  }
+  54% {
+    transform: rotate(-14deg);
+  }
+  72% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes nix-robot-speak-bar {
+  0%,
+  100% {
+    transform: scaleY(0.42);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes nix-robot-tap-pop {
+  0% {
+    transform: scale3d(1, 1, 1) translate3d(0, 0, 0);
+  }
+  28% {
+    transform: scale3d(1.09, 0.94, 1) translate3d(0, 2px, 0);
+  }
+  62% {
+    transform: scale3d(0.97, 1.06, 1) translate3d(0, -6px, 0);
+  }
+  100% {
+    transform: scale3d(1, 1, 1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes nix-thinking-dot {
+  0%,
+  80%,
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.35;
+  }
+  40% {
+    transform: translate3d(0, -3px, 0);
+    opacity: 1;
+  }
+}
+
+.nix-robot-idle {
+  animation: nix-robot-float 4s ease-in-out infinite;
+}
+
+.nix-robot-welcome {
+  animation: nix-robot-float-welcome 3.6s ease-in-out infinite;
+}
+
+.nix-robot-thinking {
+  animation: nix-robot-float-thinking 2.8s ease-in-out infinite;
+}
+
+.nix-robot-shadow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nix-robot-shadow 4s ease-in-out infinite;
+}
+
+.nix-robot-wave-hand {
+  transform-box: fill-box;
+  transform-origin: 50% 85%;
+  animation: nix-robot-wave 2.4s ease-in-out infinite;
+}
+
+.nix-robot-speak-bar {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nix-robot-speak-bar 0.56s ease-in-out infinite;
+}
+
+.nix-robot-tap-pop {
+  animation: nix-robot-tap-pop 520ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.nix-thinking-dot {
+  animation: nix-thinking-dot 1.25s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -162,7 +360,15 @@
   }
 
   .learning-hero-enter,
-  .learning-float-gentle {
+  .learning-float-gentle,
+  .nix-robot-idle,
+  .nix-robot-welcome,
+  .nix-robot-thinking,
+  .nix-robot-shadow,
+  .nix-robot-wave-hand,
+  .nix-robot-speak-bar,
+  .nix-robot-tap-pop,
+  .nix-thinking-dot {
     animation: none !important;
     transform: none !important;
   }
@@ -182,4 +388,16 @@ html.reduce-motion *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
+}
+
+html.reduce-motion .nix-robot-idle,
+html.reduce-motion .nix-robot-welcome,
+html.reduce-motion .nix-robot-thinking,
+html.reduce-motion .nix-robot-shadow,
+html.reduce-motion .nix-robot-wave-hand,
+html.reduce-motion .nix-robot-speak-bar,
+html.reduce-motion .nix-robot-tap-pop,
+html.reduce-motion .nix-thinking-dot {
+  animation: none !important;
+  transform: none !important;
 }

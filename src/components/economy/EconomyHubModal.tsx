@@ -12,11 +12,19 @@ import {
   ShoppingBag,
   Sparkles,
   TrendingUp,
+  Trophy,
   AlertCircle,
 } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
+import { SmartSelect } from '../common/SmartSelect';
 import { CreatorReadOnlyFallback } from './CreatorReadOnlyFallback';
+import { DiamondLeaderboardsPanel } from './DiamondLeaderboardsPanel';
+import { VipPrestigeBadge } from './VipPrestigeBadge';
+import {
+  evaluateProposedVipPrestige,
+  PROPOSED_VIP_PRESTIGE_TIERS,
+} from '../../lib/diamondPrestigeConfig';
 import {
   applyForCreatorMonetization,
   cancelCreatorWithdrawal,
@@ -53,12 +61,14 @@ import type {
   SandboxSimulationScenario,
 } from '../../types/economy';
 import { AdminEconomyPanel } from './AdminEconomyPanel';
+import { PreviewFinancialSection } from './PreviewFinancialSection';
 
 export type EconomyHubTab =
   | 'wallet'
   | 'rewards'
   | 'packages'
   | 'prestige'
+  | 'leaderboards'
   | 'creator'
   | 'ledgers'
   | 'admin';
@@ -95,6 +105,7 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
   const [sandboxOrders, setSandboxOrders] = useState<SandboxOrderRecord[]>([]);
   const [lastSandboxResult, setLastSandboxResult] = useState<SandboxSimulationResult | null>(null);
   const [historyFilter, setHistoryFilter] = useState<'all' | 'purchased' | 'rewards' | 'gifts' | 'orders' | 'creator' | 'withdrawals'>('all');
+  const [giftDirectionFilter, setGiftDirectionFilter] = useState<'all' | 'sent' | 'received'>('all');
 
   // Creator Application Form
   const [declaredAge, setDeclaredAge] = useState<number>(21);
@@ -163,12 +174,12 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
     if (activeTab === 'creator' && !creatorStudio && !isReadOnlyFallback) {
       fetchCreatorStudioSummary().then(setCreatorStudio).catch(() => {});
     }
-    if (activeTab === 'packages' && adapters.length === 0 && !isReadOnlyFallback) {
+    if (activeTab === 'packages' && adapters.length === 0) {
       fetchPaymentAdapters()
         .then(res => {
           setAdapters(res.adapters || []);
           setSandboxAvailable(Boolean(res.sandboxAvailable));
-          if (res.sandboxAvailable) {
+          if (res.sandboxAvailable && !isReadOnlyFallback) {
             fetchSandboxOrders().then(sbx => setSandboxOrders(sbx.orders || [])).catch(() => {});
           }
         })
@@ -347,6 +358,7 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
     { id: 'rewards', label: 'Rewards', icon: Flame },
     { id: 'packages', label: 'Get 💎', icon: ShoppingBag },
     { id: 'prestige', label: 'VIP & Holder', icon: Crown },
+    { id: 'leaderboards', label: 'Leaderboards', icon: Trophy },
     { id: 'creator', label: 'Creator', icon: Sparkles },
     { id: 'ledgers', label: 'History', icon: History },
     ...(summary?.isAdmin ? [{ id: 'admin' as const, label: 'Admin', icon: Shield }] : []),
@@ -493,6 +505,31 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       Permanent once earned through Purchased Diamond spending.
                     </p>
+                    {summary.wallet.nextVipTier && (
+                      <div className="space-y-1 pt-1">
+                        <div className="flex justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span>Next live tier: {summary.wallet.nextVipTier.name}</span>
+                          <span>
+                            {summary.wallet.lifetimeEligibleSpent.toLocaleString()} / {summary.wallet.nextVipTier.minLifetimeEligibleSpent.toLocaleString()} 💎
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-[#130F35] overflow-hidden">
+                          <div
+                            className="h-full bg-[#7655F6]"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.round(
+                                  (summary.wallet.lifetimeEligibleSpent /
+                                    Math.max(1, summary.wallet.nextVipTier.minLifetimeEligibleSpent)) *
+                                    100
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -741,24 +778,35 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                     ))}
                   </div>
 
-                  <select
-                    value={provider}
-                    onChange={e => setProvider(e.target.value as PaymentProviderId)}
-                    className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] font-semibold"
-                  >
-                    {summary.paymentProviders.map(p => (
-                      <option key={p.provider} value={p.provider}>
-                        {p.label} {p.configured ? '' : '(Config pending)'}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="min-w-[200px] flex-1 sm:flex-none">
+                    <SmartSelect
+                      value={provider}
+                      onChange={val => setProvider(val as PaymentProviderId)}
+                      options={summary.paymentProviders.map(p => ({
+                        value: p.provider,
+                        label: `${p.label}${p.configured ? '' : ' (Setup pending)'}`,
+                      }))}
+                      placeholder="Select payment provider"
+                      ariaLabel="Select payment provider"
+                    />
+                  </div>
                 </div>
 
-                {!summary.paymentProviders.find(p => p.provider === provider)?.configured && (
-                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200">
-                    {summary.paymentProviders.find(p => p.provider === provider)?.statusMessage}. Orders record safely on the server without fake diamond credits.
+                {isReadOnlyFallback ? (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Purchases unavailable (Read-Only):</strong> Order creation and sandbox writes require server-side Firestore IAM access, which is blocked on Starter Tier. No charges are made and no Diamonds are credited.
+                    </span>
                   </div>
-                )}
+                ) : !summary.paymentProviders.find(p => p.provider === provider)?.configured ? (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Gateway not active:</strong> {summary.paymentProviders.find(p => p.provider === provider)?.statusMessage}. Live charges are disabled and no Diamonds are credited without a verified server-side payment webhook.
+                    </span>
+                  </div>
+                ) : null}
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   {summary.packages
@@ -800,11 +848,19 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                             variant={pkg.isFeatured ? 'primary' : 'outline'}
                             size="sm"
                             isLoading={actionBusy === `pkg_${pkg.id}`}
+                            disabled={
+                              isReadOnlyFallback ||
+                              !summary.paymentProviders.find(p => p.provider === provider)?.configured
+                            }
                             onClick={() => handleBuyPackage(pkg.id)}
                           >
-                            Select Package
+                            {isReadOnlyFallback
+                              ? 'Unavailable (Read-Only)'
+                              : !summary.paymentProviders.find(p => p.provider === provider)?.configured
+                              ? 'Unavailable (Setup Pending)'
+                              : 'Select Package'}
                           </Button>
-                          {sandboxAvailable && (
+                          {sandboxAvailable && !isReadOnlyFallback && (
                             <Button
                               variant="ghost"
                               size="sm"
@@ -820,7 +876,7 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[11px] text-slate-500 dark:text-slate-400">
-                  Displayed prices are proposed defaults awaiting final owner approval (`isProposedPricing: true`). No live charges occur until merchant onboarding &amp; mobile store billing are completed.
+                  Displayed prices are proposed defaults awaiting final owner approval (`isProposedPricing: true`). Current Creator revenue-share valuation remains preserved at <strong>${(summary.creatorPolicy.diamondNetValueUsdCents / 100).toFixed(3)} USD</strong> per eligible Purchased Diamond ({summary.creatorPolicy.creatorSharePct}/{summary.creatorPolicy.platformSharePct} split). No live charges occur until merchant approval and billing are completed.
                 </div>
 
                 {adapters.length > 0 && (
@@ -832,19 +888,32 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                           <div className="flex items-center justify-between gap-2 font-semibold text-[#25213D] dark:text-white">
                             <span className="truncate">{a.label}</span>
                             <span className="text-[10px] shrink-0 text-amber-600 dark:text-amber-300">
-                              {a.liveChargesEnabled ? 'Live' : a.configured ? 'Keys Ready' : 'Pending'}
+                              {a.liveChargesEnabled
+                                ? 'Live'
+                                : a.id === 'xsolla'
+                                ? a.configured
+                                  ? 'Sandbox Ready'
+                                  : 'Approval Pending'
+                                : a.configured
+                                ? 'Keys Ready'
+                                : 'Pending'}
                             </span>
                           </div>
                           <div className="text-[10px] text-slate-500 dark:text-slate-400">
                             {a.regions.join(', ')} · {a.webhookVerificationMode.split(' ')[0]}
                           </div>
+                          {a.id === 'xsolla' && (
+                            <div className="text-[10px] text-amber-700 dark:text-amber-300/90 pt-0.5 leading-snug">
+                              {a.statusMessage}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
                   </div>
                 )}
 
-                {sandboxAvailable && (
+                {sandboxAvailable && !isReadOnlyFallback && (
                   <div className="p-3.5 rounded-2xl bg-amber-500/5 border border-amber-500/30 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-amber-800 dark:text-amber-200">
@@ -927,6 +996,8 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                     ))}
                   </div>
                 )}
+
+                <PreviewFinancialSection mode="checkout" currency={currency} />
               </div>
             )}
 
@@ -1070,7 +1141,80 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                     })()}
                   </div>
                 </div>
+
+                {/* Proposed 6-Tier VIP Prestige Preview (Read-Only, Pending Owner Approval) */}
+                {(() => {
+                  const preview = evaluateProposedVipPrestige(summary.wallet.lifetimeEligibleSpent);
+                  return (
+                    <div className="p-4 rounded-2xl bg-[#F5F3FF] dark:bg-[#18143F] border border-[#7655F6]/30 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-[#25213D] dark:text-white flex items-center gap-2">
+                            <span>Proposed 6-Tier VIP Prestige</span>
+                            <VipPrestigeBadge tierId={preview.currentTier.id} size="sm" />
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                            Preview only — thresholds and perks await owner approval before replacing live VIP tiers above.
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-semibold text-[#6240E8] dark:text-[#C4B5FD] tabular-nums">
+                          {preview.lifetimePurchasedSpent.toLocaleString()} 💎 eligible spent
+                        </span>
+                      </div>
+
+                      {preview.nextTier && (
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                            <span>Progress to {preview.nextTier.name}</span>
+                            <span>{preview.progressPct}% ({preview.remainingToNextTier.toLocaleString()} 💎 left)</span>
+                          </div>
+                          <div className="w-full h-2 rounded-full bg-white dark:bg-[#130F35] overflow-hidden">
+                            <div
+                              className={`h-full transition-all ${preview.currentTier.visualTheme.progressBarClass}`}
+                              style={{ width: `${preview.progressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {PROPOSED_VIP_PRESTIGE_TIERS.map(tier => {
+                          const reached = preview.currentTier.rank >= tier.rank;
+                          return (
+                            <div
+                              key={tier.id}
+                              className={`p-2.5 rounded-xl border text-[11px] space-y-1 ${
+                                reached
+                                  ? 'bg-white dark:bg-[#221B54] border-[#7655F6]/50'
+                                  : 'bg-white/60 dark:bg-[#130F35] border-slate-200 dark:border-[#2B2363]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <VipPrestigeBadge tierId={tier.id} size="sm" />
+                                {reached && <CheckCircle2 className="w-3.5 h-3.5 text-[#24C58A] shrink-0" />}
+                              </div>
+                              <div className="font-semibold text-[#25213D] dark:text-white tabular-nums">
+                                {tier.minLifetimePurchasedSpent.toLocaleString()}+ 💎
+                              </div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {tier.visualTheme.identityLabel}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
+            )}
+
+            {/* 4B. DIAMOND LEADERBOARDS (PREPARED — NOT ACTIVE) */}
+            {activeTab === 'leaderboards' && (
+              <DiamondLeaderboardsPanel
+                isFeatureActive={false}
+                isReadOnlyFallback={isReadOnlyFallback}
+              />
             )}
 
             {/* 5. CREATOR MONETIZATION & WITHDRAWALS */}
@@ -1339,6 +1483,8 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                   ))}
                 </div>
 
+                <PreviewFinancialSection mode="history" />
+
                 {ledger ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {(historyFilter === 'all' || historyFilter === 'purchased') && (
@@ -1468,30 +1614,99 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
                     )}
 
                     {(historyFilter === 'all' || historyFilter === 'gifts') && (
-                      <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2 sm:col-span-2">
-                        <div className="font-bold text-[#25213D] dark:text-white">Gift History</div>
-                        {ledger.giftHistory.length === 0 ? (
-                          <p className="text-slate-500">No gifts sent or received yet.</p>
-                        ) : (
-                          ledger.giftHistory.slice(0, 20).map((g: any) => {
-                            const isSent = g.direction ? g.direction === 'sent' : g.senderUid === summary.wallet.uid;
+                      <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2.5 sm:col-span-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-bold text-[#25213D] dark:text-white">Gift History</div>
+                          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363]">
+                            {([
+                              ['all', 'All'],
+                              ['received', 'Received'],
+                              ['sent', 'Sent'],
+                            ] as const).map(([id, label]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                onClick={() => setGiftDirectionFilter(id)}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-colors cursor-pointer ${
+                                  giftDirectionFilter === id
+                                    ? 'bg-[#7655F6] text-white'
+                                    : 'text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        {(() => {
+                          const visibleGifts = ledger.giftHistory.filter((g: any) => {
+                            if (giftDirectionFilter === 'all') return true;
+                            const isSent = g.direction
+                              ? g.direction === 'sent'
+                              : g.senderUid === summary.wallet.uid;
+                            return giftDirectionFilter === 'sent' ? isSent : !isSent;
+                          });
+                          if (visibleGifts.length === 0) {
                             return (
-                              <div key={g.id} className="space-y-0.5 border-b border-slate-200/50 dark:border-[#2B2363] pb-1.5">
-                                <div className="flex justify-between gap-2">
-                                  <span className="truncate font-medium">
-                                    {g.giftIcon} {g.giftName} x{g.quantity} ·{' '}
-                                    {isSent ? `To ${g.recipientName}` : `From ${g.senderName}`}
+                              <p className="text-slate-500">
+                                {giftDirectionFilter === 'received'
+                                  ? 'No gifts received yet.'
+                                  : giftDirectionFilter === 'sent'
+                                  ? 'No gifts sent yet.'
+                                  : 'No gifts sent or received yet.'}
+                              </p>
+                            );
+                          }
+                          return visibleGifts.slice(0, 20).map((g: any) => {
+                            const isSent = g.direction
+                              ? g.direction === 'sent'
+                              : g.senderUid === summary.wallet.uid;
+                            const counterparty = isSent
+                              ? g.recipientName || 'NixTalk Member'
+                              : g.senderName || 'NixTalk Member';
+                            const rewardOnly =
+                              Number(g.purchasedDiamondsUsed || 0) === 0 &&
+                              Number(g.rewardDiamondsUsed || 0) > 0;
+                            return (
+                              <div key={g.id} className="space-y-0.5 border-b border-slate-200/50 dark:border-[#2B2363] pb-1.5 last:border-b-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate font-medium flex items-center gap-1.5">
+                                    {g.giftImageUrl ? (
+                                      <img
+                                        src={g.giftImageUrl}
+                                        alt={g.giftName || 'Gift'}
+                                        className="w-5 h-5 object-contain rounded shrink-0"
+                                        loading="lazy"
+                                      />
+                                    ) : (
+                                      <span className="shrink-0">{g.giftIcon}</span>
+                                    )}
+                                    <span className="truncate">
+                                      {g.giftName} x{g.quantity} · {isSent ? `To ${counterparty}` : `From ${counterparty}`}
+                                    </span>
                                   </span>
                                   <span className="font-bold tabular-nums shrink-0">{g.totalDiamondCost} 💎</span>
                                 </div>
-                                <div className="flex justify-between gap-2 text-[10px] text-slate-500">
-                                  <span className="capitalize">ID: {String(g.id).slice(0, 10)} · {g.status || 'completed'}</span>
+                                <div className="flex flex-wrap justify-between gap-2 text-[10px] text-slate-500">
+                                  <span className="capitalize">
+                                    {isSent ? 'Sent' : 'Received'} · {g.status || 'completed'}
+                                    {!isSent && g.creatorEligible && Number(g.creatorEarningsCents || 0) > 0 && (
+                                      <span className="text-[#24C58A] font-semibold ml-1.5">
+                                        +${(Number(g.creatorEarningsCents) / 100).toFixed(2)} Creator share
+                                      </span>
+                                    )}
+                                    {!isSent && rewardOnly && (
+                                      <span className="text-slate-400 ml-1.5">
+                                        (Reward-funded · $0 cash payout)
+                                      </span>
+                                    )}
+                                  </span>
                                   <span>{formatEconomyTimestamp(g.createdAt)}</span>
                                 </div>
                               </div>
                             );
-                          })
-                        )}
+                          });
+                        })()}
                       </div>
                     )}
                   </div>

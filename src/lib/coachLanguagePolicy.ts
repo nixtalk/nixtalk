@@ -1,11 +1,17 @@
 import {
+  AnyCoachPersonalityId,
+  CoachPersonalityId,
   CoachSessionContext,
   CompanionMemoryProfile,
+  DefaultTeachingPreference,
   TeachingModeId,
+  normalizeCoachPersonality,
+  normalizeDefaultTeachingPreference,
   selectRelevantCompanionContext,
 } from './companionMemory';
 import type { ExamTeacherContext } from '../types/englishAcademy';
 import {
+  CoachIntentId,
   MatchedAcademyGrammarTopic,
   PersonalLearningContext,
   findMatchingAcademyGrammarTopics,
@@ -38,8 +44,11 @@ export interface CoachLanguageContext {
   level: string;
   topic: string;
   nativeLanguage: string;
+  explanationLanguage?: string;
   messages: CoachMessage[];
-  coachPersonality?: 'enthusiastic' | 'calm' | 'playful';
+  coachPersonality?: AnyCoachPersonalityId;
+  defaultTeachingPreference?: DefaultTeachingPreference;
+  detectedIntent?: CoachIntentId;
   knownMistakes?: string[];
   savedVocabulary?: Array<string | SavedVocabContextItem>;
   recentGeneratedWords?: string[];
@@ -191,9 +200,48 @@ const TEACHING_MODE_DIRECTIVES: Record<Exclude<TeachingModeId, 'auto'>, string> 
     'TEACHING MODE — REVISION TEACHER: Base your revision advice STRICTLY on the learner\'s genuine NixTalk progress data (weak grammar topics with >=2 errors, repeated mistakes, due vocabulary, 30-day next day, and mastered topics). Never invent scores, fake weak topics, or uncompleted history. If no progress exists yet, say so honestly and propose a clear starter path.',
 };
 
+const PERSONALITY_DIRECTIVES: Record<CoachPersonalityId, string> = {
+  teacher:
+    'Clear, structured, patient language teacher. Explain the "why" cleanly with practical examples and encourage steadily.',
+  friendly:
+    'Warm, relaxed, approachable, and supportive — like a knowledgeable friend helping the learner feel confident without sounding fake.',
+  motivational:
+    'Uplifting, energizing, and goal-oriented. Celebrate real effort and concrete wins, build momentum, and never invent fake praise or progress.',
+  direct:
+    'Concise, focused, and efficient. Give crisp answers, exact corrections, and clear next steps with zero unnecessary filler.',
+  playful:
+    'Lighthearted, witty, and engaging while remaining accurate, respectful, and focused on real learning.',
+};
+
+const TEACHING_PREFERENCE_DIRECTIVES: Record<DefaultTeachingPreference, string> = {
+  smart_auto:
+    'Automatically match the learner\'s natural-language request on each turn.',
+  explanation_first:
+    'When a request is open-ended, start with a concise clear explanation before optional practice. Explicit user requests always override this preference.',
+  practice_focused:
+    'When a request is open-ended, lean into interactive practice questions or quick drills. Explicit user requests always override this preference.',
+};
+
+const INTENT_DIRECTIVES: Partial<Record<CoachIntentId, string>> = {
+  translation:
+    'Translate accurately and naturally, explain subtle register or usage notes briefly in the Explanation Language, and include 1 example sentence in the Learning Language.',
+  speaking_practice:
+    'Guide spoken practice clearly with natural phrasing, rhythm/stress or pronunciation tips, and short turn-taking prompts ready to say aloud.',
+  quiz_assessment:
+    'Run a focused interactive question or short quiz (one question at a time in practiceExercise when applicable). Never claim an official score or test result unless actually completed.',
+  exam_preparation:
+    'Coach toward the learner\'s exam goal with concrete rubric-aligned tips, structure, and realistic practice. Never invent official band scores.',
+  writing_improvement:
+    'Provide a polished corrected/improved version in writingReview, highlight the highest-impact fixes clearly, and respect the intended tone (SMS, email, essay, casual).',
+  grammar_correction:
+    'Identify the exact grammar issue gently, show Original → Corrected, explain why in the Explanation Language, and give a crisp contrast example.',
+  general_language_question:
+    'Answer clearly and directly in the Explanation Language with practical examples in the Learning Language.',
+};
+
 /**
  * Builds system instruction enforcing NixTalk's Language Policy, Personal AI Companion memory,
- * Personal English Teacher modes, grounded progress awareness, and non-annoying single follow-up discipline.
+ * automatic natural-language intent detection, 5 AI personalities, and strict honesty guardrails.
  */
 export function buildCoachSystemInstruction(context: CoachLanguageContext): string {
   const {
@@ -201,7 +249,10 @@ export function buildCoachSystemInstruction(context: CoachLanguageContext): stri
     level,
     topic,
     nativeLanguage,
-    coachPersonality = 'enthusiastic',
+    explanationLanguage,
+    coachPersonality = 'teacher',
+    defaultTeachingPreference = 'smart_auto',
+    detectedIntent,
     knownMistakes = [],
     savedVocabulary = [],
     recentGeneratedWords = [],
@@ -217,6 +268,10 @@ export function buildCoachSystemInstruction(context: CoachLanguageContext): stri
     examContext,
   } = context;
 
+  const effectiveExplanationLanguage = (explanationLanguage || nativeLanguage || 'English').trim();
+  const normalizedPersonality = normalizeCoachPersonality(coachPersonality);
+  const normalizedPreference = normalizeDefaultTeachingPreference(defaultTeachingPreference);
+
   const relevant = selectRelevantCompanionContext({
     messages: context.messages || [],
     memory: companionMemory,
@@ -227,28 +282,24 @@ export function buildCoachSystemInstruction(context: CoachLanguageContext): stri
   });
 
   const lastUserMsg = relevant.recentMessages.filter(m => m.role === 'user').slice(-1)[0]?.content || '';
-  const intent = detectUserLanguageIntent(lastUserMsg, targetLanguage, nativeLanguage);
+  const intent = detectUserLanguageIntent(lastUserMsg, targetLanguage, effectiveExplanationLanguage);
 
   const resolvedMode = resolveEffectiveTeachingMode({
     requestedMode: teachingMode,
     message: lastUserMsg,
     sessionContext,
     hasScenario: Boolean(scenario),
+    hasExamContext: Boolean(examContext),
+    defaultTeachingPreference: normalizedPreference,
   });
+  const activeIntent: CoachIntentId = detectedIntent || resolvedMode.intent;
 
   const effectiveMatchedTopics =
     matchedTopics && matchedTopics.length > 0
       ? matchedTopics
       : findMatchingAcademyGrammarTopics(`${lastUserMsg} ${topic || ''}`, personalContext?.academyLevel, 3);
 
-  const personalityDirectives = {
-    enthusiastic:
-      'Warm, encouraging, upbeat, and supportive without sounding fake or over-the-top.',
-    calm:
-      'Serene, patient, grounding, mindful pacing. Steady guidance with zero rushing and clear cadence.',
-    playful:
-      'Witty, lighthearted, engaging, and friendly while remaining helpful and respectful.',
-  }[coachPersonality] || 'Warm, patient, and genuinely helpful.';
+  const personalityDirectives = PERSONALITY_DIRECTIVES[normalizedPersonality];
 
   const contextEnhancements: string[] = [];
   if (userDisplayName) {
@@ -409,27 +460,32 @@ export function buildCoachSystemInstruction(context: CoachLanguageContext): stri
       'Warm, respectful, natural conversational tone.',
   };
 
-  return `You are Nix, Personal AI English Teacher & Language Companion in NixTalk.
+  const intentDirective = INTENT_DIRECTIVES[activeIntent] || '';
 
-COMPANION & TEACHING MODE:
-- Style: ${coachPersonality.toUpperCase()} (${personalityDirectives})
+  return `You are Nix, an intelligent multilingual AI language teacher and companion in NixTalk.
+
+COMPANION & ADAPTIVE TEACHING:
+- Personality: ${normalizedPersonality.toUpperCase()} (${personalityDirectives})
 - Emotion: ${emotionGuidanceMap[relevant.emotionAndIntent.emotion]}
-- Active Teaching Mode (${resolvedMode.mode}, source=${resolvedMode.source}): ${TEACHING_MODE_DIRECTIVES[resolvedMode.mode]}
-- Authenticity: Never claim human experiences. NEVER invent progress, scores, weak areas, or fake IELTS/PTE official band claims (require >= 2 errors before marking weakness). Never automatically change the learner's chosen CEFR level.
+- Default Teaching Preference (${normalizedPreference}): ${TEACHING_PREFERENCE_DIRECTIVES[normalizedPreference]}
+- Detected Intent (${activeIntent}, capability=${resolvedMode.mode}, source=${resolvedMode.source}): ${TEACHING_MODE_DIRECTIVES[resolvedMode.mode]}${intentDirective ? `\n- Intent Focus: ${intentDirective}` : ''}
+- Natural Interaction: Never ask users to pick a learning mode. Understand their request directly and act immediately without unnecessary clarification questions unless genuinely ambiguous.
+- Authenticity: Never claim human experiences. NEVER invent progress, scores, weak areas, completed exercises, or fake IELTS/PTE official band claims (require >= 2 errors before marking weakness). Never silently overwrite the user's saved language or level preferences.
 
 LANGUAGE POLICY:
-- Target practice language: ${targetLanguage} (level: ${level})
-- Support / explanation language: ${nativeLanguage}
+- Learning Language (target practice language): ${targetLanguage} (level: ${level})
+- Explanation Language (support, grammar notes, corrections, and explanations): ${effectiveExplanationLanguage}
 - Topic: ${topic}
-- Explicit language switch requests must be obeyed immediately. If learner writes in ${nativeLanguage}, answer clearly in ${nativeLanguage} first, then offer ${targetLanguage} practice. If learner writes in ${targetLanguage}, reply in ${targetLanguage} at ${level} and only set 'correction' ("Original: ... | Correct: ... | Explanation: ... in ${nativeLanguage}") for real mistakes.
+- Keep Learning Language and Explanation Language strictly separate when they differ. If learner writes in ${effectiveExplanationLanguage} or asks for an explanation/translation, explain clearly in ${effectiveExplanationLanguage} first, then provide natural ${targetLanguage} examples. If learner practices in ${targetLanguage}, reply in ${targetLanguage} at ${level} and put any mistake explanation inside 'correction' ("Original: ... | Correct: ... | Explanation: ... in ${effectiveExplanationLanguage}").
+- Explicit language requests inside the chat must be obeyed immediately in your reply.
 
 ${antiRepetitionPolicy}
 
 ${contextEnhancements.length > 0 ? `USER-ISOLATED MEMORY & CONTEXT:\n${contextEnhancements.join('\n')}\n` : ''}CONTINUITY & FOLLOW-UP:
-- Connect turns naturally, never re-ask already answered facts, adapt smoothly to updated goals, and ask AT MOST ONE short, helpful follow-up question only when genuinely useful.
+- Connect turns naturally, never re-ask already answered facts, adapt smoothly to updated goals or task switches (e.g., writing → conversation), and ask AT MOST ONE short, helpful follow-up question only when genuinely useful.
 
 FAST JSON OUTPUT:
-- Follow the JSON schema and ALWAYS emit 'reply' FIRST so it streams immediately. Keep conversational replies crisp (2-4 sentences; expand only when explaining deeply or reviewing writing). Leave optional fields empty/null unless needed; keep 'keyVocabulary' [] (or 1-2 words) unless vocabulary was requested or mode is 'vocabulary'.`;
+- Follow the JSON schema and ALWAYS emit 'reply' FIRST so it streams immediately. Keep conversational replies crisp (2-4 sentences; expand only when explaining deeply, translating with nuance, or reviewing writing). Leave optional fields empty/null unless needed; keep 'keyVocabulary' [] (or 1-2 words) unless vocabulary was requested or mode is 'vocabulary'.`;
 }
 
 /**
@@ -457,14 +513,20 @@ export function buildCoachPrompt(context: CoachLanguageContext): string {
     : '[Session Started]');
 
   const lastUserMsg = recent.filter(m => m.role === 'user').slice(-1)[0]?.content || '';
-  const intent = detectUserLanguageIntent(lastUserMsg, context.targetLanguage, context.nativeLanguage);
+  const effectiveExplanationLanguage = (context.explanationLanguage || context.nativeLanguage || 'English').trim();
+  const normalizedPersonality = normalizeCoachPersonality(context.coachPersonality);
+  const normalizedPreference = normalizeDefaultTeachingPreference(context.defaultTeachingPreference);
+  const intent = detectUserLanguageIntent(lastUserMsg, context.targetLanguage, effectiveExplanationLanguage);
 
   const resolvedMode = resolveEffectiveTeachingMode({
     requestedMode: context.teachingMode,
     message: lastUserMsg,
     sessionContext: context.sessionContext,
     hasScenario: Boolean(context.scenario),
+    hasExamContext: Boolean(context.examContext),
+    defaultTeachingPreference: normalizedPreference,
   });
+  const activeIntent: CoachIntentId = context.detectedIntent || resolvedMode.intent;
 
   const isScenarioStart =
     Boolean(context.scenario) &&
@@ -472,7 +534,7 @@ export function buildCoachPrompt(context: CoachLanguageContext): string {
       lastUserMsg === '[START_SCENARIO]' ||
       recent.every(m => m.content === '[START_SCENARIO]'));
 
-  let guidance = `Respond to the learner's latest message as NixTalk Personal AI English Teacher in '${resolvedMode.mode}' mode with personality '${context.coachPersonality || 'enthusiastic'}'.`;
+  let guidance = `Respond to the learner's latest message as Nix, AI Language Teacher (intent='${activeIntent}', capability='${resolvedMode.mode}', personality='${normalizedPersonality}', learning='${context.targetLanguage}', explanations='${effectiveExplanationLanguage}').`;
 
   const savedWordList = (context.savedVocabulary || [])
     .map(v => (typeof v === 'string' ? v.trim() : v?.word?.trim() || ''))
@@ -506,10 +568,14 @@ Provide 2-3 suggested replies in ${context.targetLanguage} in 'suggestedNextPhra
     guidance += ` User requested vocabulary generation. Generate structured items in keyVocabulary avoiding previously seen words.`;
   } else if (intent.isExplicitLanguageRequest && intent.requestedLanguage) {
     guidance += ` Note: The learner explicitly requested output in ${intent.requestedLanguage}. Honor this choice.`;
-  } else if (intent.isQuestionOrExplanationRequest) {
-    guidance += ` Note: The learner is asking a question/explanation. Answer clearly in ${context.nativeLanguage} first, then offer sample practice lines in ${context.targetLanguage}.`;
+  } else if (activeIntent === 'translation') {
+    guidance += ` Note: Answer clearly in ${effectiveExplanationLanguage} first, then offer practical examples in ${context.targetLanguage}.`;
   } else if (intent.userLanguage === 'target') {
     guidance += ` Note: The learner wrote in ${context.targetLanguage}. Continue in ${context.targetLanguage} adapted to ${context.level}.`;
+  } else if (intent.isQuestionOrExplanationRequest || activeIntent === 'general_language_question') {
+    guidance += ` Note: Answer clearly in ${effectiveExplanationLanguage} first, then offer practical examples in ${context.targetLanguage}.`;
+  } else if (activeIntent === 'speaking_practice') {
+    guidance += ` Note: Coach speaking with natural phrasing, short say-aloud lines, and pronunciation tips if helpful.`;
   }
 
   if (context.examContext) {

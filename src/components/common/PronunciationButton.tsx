@@ -7,6 +7,7 @@ interface PronunciationButtonProps {
   language: string;
   size?: 'sm' | 'md' | 'lg';
   className?: string;
+  onPlayingChange?: (playing: boolean) => void;
 }
 
 export const PronunciationButton: React.FC<PronunciationButtonProps> = ({
@@ -14,6 +15,7 @@ export const PronunciationButton: React.FC<PronunciationButtonProps> = ({
   language,
   size = 'md',
   className = '',
+  onPlayingChange,
 }) => {
   const [status, setStatus] = useState<'idle' | 'loading' | 'playing' | 'error'>('idle');
 
@@ -22,9 +24,10 @@ export const PronunciationButton: React.FC<PronunciationButtonProps> = ({
       // Stop playback if component unmounts
       if (status === 'playing') {
         stopPlayback();
+        onPlayingChange?.(false);
       }
     };
-  }, [status]);
+  }, [status, onPlayingChange]);
 
   const handlePlay = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -33,11 +36,14 @@ export const PronunciationButton: React.FC<PronunciationButtonProps> = ({
     setStatus('loading');
     try {
       setStatus('playing');
+      onPlayingChange?.(true);
       await speak(text, language);
       setStatus('idle');
+      onPlayingChange?.(false);
     } catch (err) {
       console.error('Pronunciation error:', err);
       setStatus('error');
+      onPlayingChange?.(false);
       setTimeout(() => setStatus('idle'), 3000);
     }
   };

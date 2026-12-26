@@ -29,6 +29,12 @@ export interface StructuredCoachPayload {
   recommendedActions?: CoachRecommendedAction[];
   adaptationReason?: string;
   sessionSummaryNote?: string;
+  detectedIntent?: string;
+  preferenceSuggestion?: {
+    learningLanguage?: string;
+    explanationLanguage?: string;
+    reason: string;
+  } | null;
 }
 
 function decodePartialJsonStringContent(
@@ -201,14 +207,26 @@ export function stripMarkdownJsonFence(rawText: string): string {
     .trim();
 }
 
+export const MAX_RAW_COACH_JSON_CHARS = 65_536;
+
 export function validateStructuredCoachPayload(
   rawText: string
-): { ok: true; data: StructuredCoachPayload } | { ok: false; error: string } {
+):
+  | { ok: true; data: StructuredCoachPayload }
+  | { ok: false; error: string; malformed?: boolean } {
   const cleaned = stripMarkdownJsonFence(rawText || '');
   if (!cleaned) {
     return {
       ok: false,
       error: 'AI Coach returned an empty response. Please tap Retry.',
+    };
+  }
+
+  if (cleaned.length > MAX_RAW_COACH_JSON_CHARS) {
+    return {
+      ok: false,
+      malformed: true,
+      error: 'AI Coach returned an unexpectedly long or truncated response. Please tap Retry.',
     };
   }
 
@@ -218,6 +236,7 @@ export function validateStructuredCoachPayload(
   } catch {
     return {
       ok: false,
+      malformed: true,
       error: 'AI Coach response could not be parsed. Please tap Retry.',
     };
   }

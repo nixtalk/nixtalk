@@ -794,6 +794,8 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
     [
       currentUser.preferredTranslationLanguage,
       currentUser.preferredTranslationLanguageCode,
+      currentUser.explanationLanguage,
+      currentUser.explanationLanguageCode,
       currentUser.nativeLanguages,
       currentUser.nativeLanguageCode,
     ]

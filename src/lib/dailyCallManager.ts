@@ -16,7 +16,10 @@ import DailyIframe, {
 } from '@daily-co/daily-js';
 import { auth } from './firebase';
 import { parseMediaError } from './mediaDeviceService';
-import type { LiveKitCallCallbacks, LiveKitTrackState } from './livekitCallManager';
+import type {
+  CallManagerCallbacks as LiveKitCallCallbacks,
+  CallTrackState as LiveKitTrackState,
+} from './callTypes';
 
 export interface DailyProbeResult {
   configured: boolean;

@@ -167,6 +167,23 @@ export function getLanguageDirection(languageOrCode?: string | null): 'ltr' | 'r
   return isRtlLanguage(languageOrCode) ? 'rtl' : 'ltr';
 }
 
+const RTL_STRONG_CHAR_RE = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/;
+const LTR_STRONG_CHAR_RE = /[A-Za-z\u00C0-\u024F\u0400-\u04FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+
+/**
+ * Determines paragraph text direction using first-strong script detection (Unicode bidi style).
+ * Returns 'rtl' for Urdu/Arabic/Persian/Hebrew-leading text and 'ltr' otherwise.
+ */
+export function detectTextDirection(text?: string | null): 'ltr' | 'rtl' {
+  if (!text || typeof text !== 'string') return 'ltr';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (RTL_STRONG_CHAR_RE.test(ch)) return 'rtl';
+    if (LTR_STRONG_CHAR_RE.test(ch)) return 'ltr';
+  }
+  return 'ltr';
+}
+
 export function getSupportedLanguageOptions(): CanonicalLanguageInfo[] {
   return SUPPORTED_LANGUAGE_CATALOG;
 }

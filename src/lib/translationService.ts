@@ -44,6 +44,8 @@ export function resolveEffectiveTranslationLanguage(
   const candidates = [
     userProfile?.preferredTranslationLanguage,
     userProfile?.preferredTranslationLanguageCode,
+    userProfile?.explanationLanguage,
+    userProfile?.explanationLanguageCode,
     Array.isArray(userProfile?.nativeLanguages) ? userProfile?.nativeLanguages[0] : undefined,
     userProfile?.nativeLanguageCode,
     'English',

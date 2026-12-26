@@ -166,7 +166,7 @@ export const LearningHomeView: React.FC<LearningHomeViewProps> = ({
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto scroll-touch px-4 py-4 sm:px-6 sm:py-5 lg:px-8 lg:py-6">
-      <div className="max-w-5xl mx-auto w-full space-y-6 sm:space-y-7">
+      <div className="max-w-6xl mx-auto w-full space-y-6 sm:space-y-7">
         {/* ============================================================ */}
         {/* SECTION A — COMPACT ATMOSPHERIC WELCOME HERO                 */}
         {/* ============================================================ */}
@@ -404,6 +404,39 @@ export const LearningHomeView: React.FC<LearningHomeViewProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        </section>
+
+        {/* ============================================================ */}
+        {/* SECTION B2 — QUICK ACCESS TO DEDICATED NIXCOACH WORKSPACE    */}
+        {/* ============================================================ */}
+        <section aria-labelledby="nixcoach-quick-access-heading">
+          <div className="rounded-2xl bg-white dark:bg-[#141033] border border-[#E5E1FA] dark:border-[#251E54] px-4 py-4 sm:px-5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+            <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-[#7551E8] text-white flex items-center justify-center shrink-0">
+                <Sparkles className="w-5 h-5" strokeWidth={2} />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <h2
+                  id="nixcoach-quick-access-heading"
+                  className="text-sm sm:text-base font-semibold text-[#1B1636] dark:text-white tracking-tight"
+                >
+                  NixCoach AI Workspace
+                </h2>
+                <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-300">
+                  Dedicated AI coaching with 8 learning modes, Study Panel, chat history, and guided feedback in {coachLanguage}.
+                </p>
+              </div>
+            </div>
+            <Button
+              variant="primary"
+              size="md"
+              className="min-h-[42px] bg-[#7551E8] hover:bg-[#6440DA] px-4 shrink-0"
+              rightIcon={<ArrowRight className="w-4 h-4" strokeWidth={2} />}
+              onClick={() => onAskAITeacher()}
+            >
+              Open NixCoach
+            </Button>
           </div>
         </section>
 

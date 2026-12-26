@@ -24,7 +24,9 @@ import type {
 } from './learningService';
 import {
   CoachSessionContext,
+  DefaultTeachingPreference,
   TeachingModeId,
+  normalizeDefaultTeachingPreference,
   normalizeLearnLevel,
 } from './companionMemory';
 import {
@@ -763,95 +765,454 @@ export function findMatchingAcademyGrammarTopics(
   return matches.slice(0, limit);
 }
 
+export type CoachIntentId =
+  | 'grammar_correction'
+  | 'writing_improvement'
+  | 'speaking_practice'
+  | 'conversation_practice'
+  | 'vocabulary_learning'
+  | 'translation'
+  | 'explanation'
+  | 'revision'
+  | 'quiz_assessment'
+  | 'exam_preparation'
+  | 'general_language_question';
+
+export interface DetectedPreferenceChange {
+  learningLanguage?: string;
+  explanationLanguage?: string;
+  reason: string;
+}
+
+export interface DetectedCoachIntentResult {
+  intent: CoachIntentId;
+  mappedMode: Exclude<TeachingModeId, 'auto'>;
+  source: 'explicit' | 'scenario' | 'exam_context' | 'session_pending_exercise' | 'auto_intent' | 'default_preference';
+  confidence: 'high' | 'medium' | 'low';
+  defaultPreferenceApplied?: DefaultTeachingPreference;
+}
+
+const SUPPORTED_INTENT_LANGUAGES: Array<{ name: string; aliases: string[] }> = [
+  { name: 'English', aliases: ['english', 'انگریزی', 'अंग्रेजी', 'ingles', 'inglés', 'английский', 'anglais'] },
+  { name: 'Urdu', aliases: ['urdu', 'اردو', 'उर्दू'] },
+  { name: 'Hindi', aliases: ['hindi', 'ہندی', 'हिंदी', 'हिन्दी'] },
+  { name: 'Arabic', aliases: ['arabic', 'عربی', 'العربية', 'अरबी', 'arabe'] },
+  { name: 'Spanish', aliases: ['spanish', 'español', 'espanol', 'اسپینش', 'स्पेनिश', 'испанский', 'espagnol'] },
+  { name: 'Russian', aliases: ['russian', 'русский', 'русском', 'روسی', 'रूसी', 'ruso', 'russe'] },
+  { name: 'French', aliases: ['french', 'français', 'francais', 'فرانسیسی', 'फ्रेंच', 'французский', 'francés'] },
+  { name: 'German', aliases: ['german', 'deutsch', 'جرمن', 'जर्मन', 'немецкий', 'alemán', 'allemand'] },
+  { name: 'Japanese', aliases: ['japanese', '日本語', 'جاپانی', 'जापानी', 'японский', 'japonés', 'japonais'] },
+  { name: 'Chinese', aliases: ['chinese', 'mandarin', '中文', 'چینی', 'चीनी', 'китайский', 'chino', 'chinois'] },
+  { name: 'Korean', aliases: ['korean', '한국어', 'کوریائی', 'कोरियाई', 'корейский', 'coreano', 'coréen'] },
+  { name: 'Turkish', aliases: ['turkish', 'türkçe', 'turkce', 'ترکی', 'तुर्की', 'турецкий', 'turco'] },
+  { name: 'Portuguese', aliases: ['portuguese', 'português', 'portugues', 'پرتگالی', 'पुर्तगाली', 'португальский'] },
+  { name: 'Italian', aliases: ['italian', 'italiano', 'اطالوی', 'इतालवी', 'итальянский'] },
+];
+
+function matchLanguageName(snippet: string): string | undefined {
+  const lower = (snippet || '').trim().toLowerCase();
+  if (!lower) return undefined;
+  for (const lang of SUPPORTED_INTENT_LANGUAGES) {
+    for (const alias of lang.aliases) {
+      if (/^[a-z]+$/i.test(alias)) {
+        const re = new RegExp(`\\b${alias}\\b`, 'i');
+        if (re.test(lower)) return lang.name;
+      } else if (lower.includes(alias)) {
+        return lang.name;
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
- * Resolves which of the 7 Personal Teaching Modes should govern the turn.
+ * Detects when a learner explicitly asks in chat to change their Learning Language or Explanation Language.
+ * Returns a suggestion only — callers must ask for user confirmation before mutating persistent preferences.
+ */
+export function detectPreferenceChangeRequest(
+  message: string,
+  currentTargetLanguage?: string,
+  currentExplanationLanguage?: string
+): DetectedPreferenceChange | null {
+  const raw = (message || '').trim();
+  if (!raw || raw.length > 320) return null;
+  const lower = raw.toLowerCase();
+
+  let learningLanguage: string | undefined;
+  let explanationLanguage: string | undefined;
+
+  // Pattern 1: "learn/study/practice X"
+  const learnMatch = lower.match(
+    /(?:want to learn|learn|study|practice|practise|teach me|switch learning to)\s+([a-z\u0600-\u06ff\u0900-\u097f\u0400-\u04ff\u3040-\u9faf]{3,20})/i
+  );
+  if (learnMatch?.[1]) {
+    learningLanguage = matchLanguageName(learnMatch[1]);
+  }
+
+  // Pattern 2: "explain (everything/things/it) in X" / "explanations in X"
+  const explainMatch = lower.match(
+    /(?:explain(?: everything| it| things| lessons| grammar)?\s+in|explanations?\s+in|reply\s+in|respond\s+in|use)\s+([a-z\u0600-\u06ff\u0900-\u097f\u0400-\u04ff\u3040-\u9faf]{3,20})/i
+  );
+  if (explainMatch?.[1]) {
+    explanationLanguage = matchLanguageName(explainMatch[1]);
+  }
+
+  // Pattern 3: Non-English direct explanation requests (Urdu / Hindi / Spanish / Russian / Arabic)
+  if (!explanationLanguage) {
+    if (/(اردو میں|urdu mein|urdu main|samjhao.*urdu|urdu.*samjha)/i.test(raw)) {
+      explanationLanguage = 'Urdu';
+    } else if (/(हिंदी में|hindi mein|hindi main|samjhao.*hindi|hindi.*samjha)/i.test(raw)) {
+      explanationLanguage = 'Hindi';
+    } else if (/(en español|explica(?:r|me)? en español)/i.test(raw)) {
+      explanationLanguage = 'Spanish';
+    } else if (/(объясни(?:те)? на русском|по-русски)/i.test(raw)) {
+      explanationLanguage = 'Russian';
+    } else if (/(اشرح(?:\s+لي)?\s+بالعربية|بالعربي)/i.test(raw)) {
+      explanationLanguage = 'Arabic';
+    }
+  }
+
+  // Ignore if it matches what is already selected
+  if (
+    learningLanguage &&
+    currentTargetLanguage &&
+    learningLanguage.toLowerCase() === currentTargetLanguage.trim().toLowerCase()
+  ) {
+    learningLanguage = undefined;
+  }
+  if (
+    explanationLanguage &&
+    currentExplanationLanguage &&
+    explanationLanguage.toLowerCase() === currentExplanationLanguage.trim().toLowerCase()
+  ) {
+    explanationLanguage = undefined;
+  }
+
+  if (!learningLanguage && !explanationLanguage) return null;
+
+  const parts: string[] = [];
+  if (learningLanguage) parts.push(`learning language to ${learningLanguage}`);
+  if (explanationLanguage) parts.push(`explanation language to ${explanationLanguage}`);
+
+  return {
+    learningLanguage,
+    explanationLanguage,
+    reason: `Update your saved ${parts.join(' and ')}?`,
+  };
+}
+
+/**
+ * Classifies a learner's natural-language request (English and multilingual) into a concrete
+ * NixCoach 2.0 intent and mapped teaching capability.
+ * Explicit user intent always overrides defaultTeachingPreference.
+ */
+export function detectCoachIntent(params: {
+  message: string;
+  sessionContext?: CoachSessionContext | null;
+  hasScenario?: boolean;
+  hasExamContext?: boolean;
+  defaultTeachingPreference?: DefaultTeachingPreference | null;
+}): DetectedCoachIntentResult {
+  const pref = normalizeDefaultTeachingPreference(params.defaultTeachingPreference);
+  const raw = (params.message || '').trim();
+  const lower = raw.toLowerCase();
+
+  if (params.hasScenario) {
+    return {
+      intent: 'conversation_practice',
+      mappedMode: 'conversation',
+      source: 'scenario',
+      confidence: 'high',
+    };
+  }
+
+  // 1. Continuation of an unanswered practice exercise unless user clearly switches topic
+  if (
+    params.sessionContext?.pendingExercise &&
+    params.sessionContext.pendingExercise.answeredCorrectly === undefined &&
+    !/\b(switch|change topic|explain instead|revision plan|study plan|new topic|start conversation|translate|roleplay)\b/i.test(
+      lower
+    )
+  ) {
+    return {
+      intent: 'quiz_assessment',
+      mappedMode: 'practice',
+      source: 'session_pending_exercise',
+      confidence: 'high',
+    };
+  }
+
+  // 2. Exam preparation (explicit prompt or active exam context)
+  if (
+    /\b(ielts|pte|toefl|cambridge|band score|band \d|exam prep|exam preparation|speaking task|writing task [12]|essay rubric|mock test|exam tip)\b/i.test(
+      lower
+    ) ||
+    /(امتحان|آئیلٹس|परीक्षा|экзамен|examen)/i.test(raw)
+  ) {
+    return {
+      intent: 'exam_preparation',
+      mappedMode: 'practice',
+      source: 'auto_intent',
+      confidence: 'high',
+    };
+  }
+
+  // 3. Revision & progress review
+  if (
+    /\b(what should i revise|revision|revise|weak area|weaknesses|my progress|study plan|daily plan|what next|what should i study|mistakes i make|adaptive|review previously|review what i learned)\b/i.test(
+      lower
+    ) ||
+    /(دہرائی|مراجعہ|दोहराना|पुनरावलोकन|повторить|повторение|repasar|revisión)/i.test(raw)
+  ) {
+    return {
+      intent: 'revision',
+      mappedMode: 'revision',
+      source: 'auto_intent',
+      confidence: 'high',
+    };
+  }
+
+  // 4. Translation requests (multilingual)
+  if (
+    /\b(translate|translation|how do you say|how to say|say .* in (?:english|urdu|hindi|spanish|arabic|russian|french|german|japanese|chinese|korean))\b/i.test(
+      lower
+    ) ||
+    /(ترجمہ|translate karo|tarjuma|अनुवाद|translate kar|ترجم|переведи|перевод|traduce|traduire|翻訳)/i.test(raw)
+  ) {
+    return {
+      intent: 'translation',
+      mappedMode: 'explain',
+      source: 'auto_intent',
+      confidence: 'high',
+    };
+  }
+
+  // 5. Quiz & assessment requests (check before generic grammar/vocabulary/practice)
+  if (
+    /\b(quiz me|vocabulary test|vocabulary questions?|vocab questions?|grammar test|grammar questions?|practice questions?|word questions?|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:vocab(?:ulary)?|grammar|practice|quiz)\s+questions?|test my understanding|test my knowledge|check my understanding|quiz me on|assess my|test my (?:english|spanish|french|german|russian|japanese|arabic|urdu|hindi|chinese|korean|turkish|portuguese|italian|past|present|future|tense|grammar|vocab(?:ulary)?)|test me|assess me|assessment|quick test|give me a quiz|give me an? exercise|fill in the blank|drill|question me|ask me a question|mcq|multiple choice|check my level|practice my saved|review my saved)\b/i.test(
+      lower
+    ) ||
+    /(ٹیسٹ|کوئز|امتحان لیں|الفاظ کے سوالات|टेस्ट|क्विज़|тест|викторина|prueba|cuestionario|اختبار)/i.test(raw)
+  ) {
+    return {
+      intent: 'quiz_assessment',
+      mappedMode: 'practice',
+      source: 'auto_intent',
+      confidence: 'high',
+    };
+  }
+
+  // 6. Writing improvement (SMS, email, message, essay, rewrite, proofread)
+  if (
+    /\b(check my writing|improve my writing|improve this|rewrite this|proofread|check this sms|check this message|check this text|before i send|my paragraph|my email|my essay|write an email|journal entry|feedback on my text|make this sound natural|make it polite|make it formal|better way to write)\b/i.test(
+      lower
+    ) ||
+    (lower.length > 140 && /\b(check|correct|feedback|fix|improve|evaluate|rewrite)\b/i.test(lower)) ||
+    /(تحریر|میسج چیک|یہ درست کریں|लिखावट|संदेश सही|исправь текст|улучши текст|corrige este texto|mejorar mi escritura|صحح هذه الرسالة)/i.test(
+      raw
+    )
+  ) {
+    return {
+      intent: 'writing_improvement',
+      mappedMode: 'writing',
+      source: 'auto_intent',
+      confidence: 'high',
+    };
+  }
+
+  // 7. Grammar correction & grammar rules
+  if (
+    /\b(correct my grammar|check my grammar|fix my grammar|grammar correction|grammar error|is this sentence correct|is this right|correct this sentence|fix this sentence|tense|present perfect|past simple|present simple|continuous|conditional|modals?|passive|active voice|preposition|article|a\/an\/the|subject[- ]verb|clause|gerund|infinitive|grammar|punctuation|reported speech|inversion)\b/i.test(
+      lower
+    ) ||
+    /(گرامر|جملہ درست|व्याकरण|वाक्य सही|грамматик|исправь грамматик|gramática|قواعد)/i.test(raw)
+  ) {
+    return {
+      intent: 'grammar_correction',
+      mappedMode: 'grammar',
+      source: 'auto_intent',
+      confidence: 'high',
+    };
+  }
+
+  // 8. Speaking practice
+  if (
+    /\b(improve my speaking|speaking practice|practice speaking|speak with me|pronounce|pronunciation|accent|fluency|shadowing|read aloud|spoken english|spoken spanish|talk out loud|voice practice)\b/i.test(
+      lower
+    ) ||
+    /(بولنے کی مشق|تلفظ|बोलने का अभ्यास|उच्चारण|практика речи|произношени|practicar hablar|pronunciación|التحدث|النطق)/i.test(
+      raw
+    )
+  ) {
+    return {
+      intent: 'speaking_practice',
+      mappedMode: 'conversation',
+      source: 'auto_intent',
+      confidence: 'high',
+    };
+  }
+
+  // 9. Vocabulary learning
+  if (
+    /\b(vocabulary|vocab|new words|useful phrases|collocation|synonyms?|antonyms?|idioms?|phrasal verbs?|word bank|flashcard|meaning of the word|what does .* mean|teach me words|words for)\b/i.test(
+      lower
+    ) ||
+    /(الفاظ|ذخیرہ الفاظ|مطلب|शब्दावली|नए शब्द|словарн|новые слова|vocabulario|palabras nuevas|مفردات|語彙)/i.test(raw)
+  ) {
+    return {
+      intent: 'vocabulary_learning',
+      mappedMode: 'vocabulary',
+      source: 'auto_intent',
+      confidence: 'high',
+    };
+  }
+
+  // 10. Explanation requests (including "why is my answer incorrect", "explain this sentence")
+  if (
+    /\b(explain|why is my answer|why was that wrong|why is .* incorrect|what does|what is the difference|difference between|how do i use|why do we say|when do i use|help me understand|break this down|step by step)\b/i.test(
+      lower
+    ) ||
+    /(سمجھا|وضاحت|کیوں غلط|समझा|मतलब क्या|अंतर क्या|объясни|почему|в чем разница|explica|por qué|اشرح|لماذا|説明)/i.test(
+      raw
+    )
+  ) {
+    return {
+      intent: 'explanation',
+      mappedMode: 'explain',
+      source: 'auto_intent',
+      confidence: 'high',
+    };
+  }
+
+  // 11. Conversation / roleplay practice
+  if (
+    /\b(roleplay|conversation|chat with me|talk with me|pretend you are|simulate|interview practice|practice a dialogue|let's talk|let us talk|small talk|casual chat)\b/i.test(
+      lower
+    ) ||
+    /(گفتگو|بات چیت|बातचीत|разговор|поговорим|ролевая игра|conversación|charlar|محادثة|会話)/i.test(raw)
+  ) {
+    return {
+      intent: 'conversation_practice',
+      mappedMode: 'conversation',
+      source: 'auto_intent',
+      confidence: 'high',
+    };
+  }
+
+  // 12. General language practice requests (e.g., "Help me practice English")
+  if (
+    /\b(help me practi[cs]e|want to practi[cs]e|let'?s practi[cs]e|practi[cs]e with me|i need practi[cs]e|practi[cs]e (?:my )?(?:english|spanish|french|german|russian|japanese|chinese|korean|arabic|urdu|hindi|turkish|portuguese|italian))\b/i.test(
+      lower
+    ) ||
+    /(مشق کر|مشق کریں|अभ्यास कर|практиковать|practicar|تمرین|تدرب)/i.test(raw)
+  ) {
+    return {
+      intent: 'quiz_assessment',
+      mappedMode: 'practice',
+      source: 'auto_intent',
+      confidence: 'medium',
+    };
+  }
+
+  // Active exam context without another explicit intent
+  if (params.hasExamContext) {
+    return {
+      intent: 'exam_preparation',
+      mappedMode: 'practice',
+      source: 'exam_context',
+      confidence: 'medium',
+    };
+  }
+
+  // General language question ending with '?'
+  if (raw.includes('?') || /\b(can i say|should i say|help me with|how to learn|tips for)\b/i.test(lower)) {
+    return {
+      intent: 'general_language_question',
+      mappedMode: 'explain',
+      source: 'auto_intent',
+      confidence: 'medium',
+    };
+  }
+
+  // Open-ended / ambiguous message → apply optional Default Teaching Preference
+  if (pref === 'explanation_first') {
+    return {
+      intent: 'explanation',
+      mappedMode: 'explain',
+      source: 'default_preference',
+      confidence: 'low',
+      defaultPreferenceApplied: pref,
+    };
+  }
+
+  if (pref === 'practice_focused') {
+    return {
+      intent: 'quiz_assessment',
+      mappedMode: 'practice',
+      source: 'default_preference',
+      confidence: 'low',
+      defaultPreferenceApplied: pref,
+    };
+  }
+
+  return {
+    intent: 'conversation_practice',
+    mappedMode: 'conversation',
+    source: 'auto_intent',
+    confidence: 'low',
+  };
+}
+
+/**
+ * Resolves which underlying teaching capability should govern the turn.
+ * Preserves backward compatibility with legacy explicit `requestedMode` callers while routing
+ * naturally via `detectCoachIntent` whenever mode is `'auto'` or omitted.
  */
 export function resolveEffectiveTeachingMode(params: {
   requestedMode?: TeachingModeId | null;
   message: string;
   sessionContext?: CoachSessionContext | null;
   hasScenario?: boolean;
+  hasExamContext?: boolean;
+  defaultTeachingPreference?: DefaultTeachingPreference | null;
 }): {
   mode: Exclude<TeachingModeId, 'auto'>;
-  source: 'explicit' | 'scenario' | 'session_pending_exercise' | 'auto_intent';
+  source: 'explicit' | 'scenario' | 'exam_context' | 'session_pending_exercise' | 'auto_intent' | 'default_preference';
+  intent: CoachIntentId;
 } {
   if (params.hasScenario) {
-    return { mode: 'conversation', source: 'scenario' };
+    return { mode: 'conversation', source: 'scenario', intent: 'conversation_practice' };
   }
   if (params.requestedMode && params.requestedMode !== 'auto') {
-    return { mode: params.requestedMode, source: 'explicit' };
+    const modeToIntent: Record<Exclude<TeachingModeId, 'auto'>, CoachIntentId> = {
+      explain: 'explanation',
+      practice: 'quiz_assessment',
+      conversation: 'conversation_practice',
+      grammar: 'grammar_correction',
+      writing: 'writing_improvement',
+      vocabulary: 'vocabulary_learning',
+      revision: 'revision',
+    };
+    return {
+      mode: params.requestedMode,
+      source: 'explicit',
+      intent: modeToIntent[params.requestedMode],
+    };
   }
 
-  const lower = (params.message || '').trim().toLowerCase();
+  const detected = detectCoachIntent({
+    message: params.message,
+    sessionContext: params.sessionContext,
+    hasScenario: params.hasScenario,
+    hasExamContext: params.hasExamContext,
+    defaultTeachingPreference: params.defaultTeachingPreference,
+  });
 
-  // If the AI Coach previously asked an interactive practice question and user is replying (not switching topics), evaluate it in practice mode
-  if (
-    params.sessionContext?.pendingExercise &&
-    params.sessionContext.pendingExercise.answeredCorrectly === undefined &&
-    !/\b(switch|change topic|explain instead|revision plan|study plan|new topic|start conversation)\b/i.test(lower)
-  ) {
-    return { mode: 'practice', source: 'session_pending_exercise' };
-  }
-
-  if (
-    /\b(what should i revise|revision|revise|weak area|weaknesses|my progress|study plan|daily plan|what next|what should i study|mistakes i make|adaptive)\b/i.test(
-      lower
-    )
-  ) {
-    return { mode: 'revision', source: 'auto_intent' };
-  }
-
-  if (
-    /\b(check my writing|correct this|improve this|rewrite this|proofread|my paragraph|my email|my essay|write an email|journal entry|feedback on my text)\b/i.test(
-      lower
-    ) ||
-    (lower.length > 140 && /\b(check|correct|feedback|fix|improve|evaluate)\b/i.test(lower))
-  ) {
-    return { mode: 'writing', source: 'auto_intent' };
-  }
-
-  if (
-    /\b(quiz me on|practice my saved|vocabulary|collocation|synonyms?|antonyms?|idioms?|phrasal verbs?|word bank|flashcard|meaning of the word|pronounce|how do you pronounce)\b/i.test(
-      lower
-    )
-  ) {
-    return { mode: 'vocabulary', source: 'auto_intent' };
-  }
-
-  if (
-    /\b(tense|present perfect|past simple|present simple|continuous|conditional|modals?|passive|active voice|preposition|article|a\/an\/the|subject[- ]verb|clause|gerund|infinitive|grammar|punctuation|reported speech|inversion)\b/i.test(
-      lower
-    )
-  ) {
-    return { mode: 'grammar', source: 'auto_intent' };
-  }
-
-  if (
-    /\b(quiz me|practise|practice with me|test me|give me an? exercise|fill in the blank|drill|question me|ask me a question)\b/i.test(
-      lower
-    )
-  ) {
-    return { mode: 'practice', source: 'auto_intent' };
-  }
-
-  if (
-    /\b(roleplay|conversation|chat with me|talk with me|speaking practice|pretend you are|simulate|interview practice)\b/i.test(
-      lower
-    )
-  ) {
-    return { mode: 'conversation', source: 'auto_intent' };
-  }
-
-  if (
-    /\b(explain|what does|what is the difference|difference between|how do i use|why do we say|when do i use|help me understand)\b/i.test(
-      lower
-    )
-  ) {
-    return { mode: 'explain', source: 'auto_intent' };
-  }
-
-  // Default to conversation if user is speaking casually in target language, otherwise explain
-  return { mode: 'conversation', source: 'auto_intent' };
+  return {
+    mode: detected.mappedMode,
+    source: detected.source,
+    intent: detected.intent,
+  };
 }
 
 const VALID_DESTINATIONS = new Set<CoachActionDestination>([
@@ -1268,13 +1629,17 @@ export function sanitizeGeneratedDailyPlan(
     }
   }
 
+  const summaryReason =
+    typeof rawPlan?.summaryReason === 'string' && rawPlan.summaryReason.trim()
+      ? rawPlan.summaryReason.trim().slice(0, 200)
+      : personalContext?.difficultyAdvice?.reason;
+
   return {
-    id: typeof rawPlan?.id === 'string' ? rawPlan.id : undefined,
+    ...(typeof rawPlan?.id === 'string' && rawPlan.id.trim() ? { id: rawPlan.id.trim() } : {}),
     dailyGoal: safeGoal,
-    summaryReason:
-      typeof rawPlan?.summaryReason === 'string' && rawPlan.summaryReason.trim()
-        ? rawPlan.summaryReason.trim().slice(0, 200)
-        : personalContext?.difficultyAdvice.reason,
+    ...(typeof summaryReason === 'string' && summaryReason.trim()
+      ? { summaryReason: summaryReason.trim() }
+      : {}),
     targetLanguage,
     level: normalizeLearnLevel(level, targetLanguage),
     date: typeof rawPlan?.date === 'string' ? rawPlan.date : new Date().toISOString().split('T')[0],

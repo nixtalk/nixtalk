@@ -25,11 +25,12 @@ describe('AI Coach Language Policy & Intent Detection', () => {
     };
 
     const sysInst = buildCoachSystemInstruction(ctx);
-    expect(sysInst).toContain('Support / explanation language: English');
-    expect(sysInst).toContain('Target practice language: Spanish');
+    expect(sysInst).toContain('Explanation Language (support, grammar notes, corrections, and explanations): English');
+    expect(sysInst).toContain('Learning Language (target practice language): Spanish');
 
     const prompt = buildCoachPrompt(ctx);
-    expect(prompt).toContain('learner is asking a question/explanation');
+    expect(prompt).toContain("intent='quiz_assessment'");
+    expect(prompt).toContain('PRACTISE WITH ME');
   });
 
   it('Scenario 2: Target language Spanish, user writes in Spanish', () => {
@@ -100,7 +101,7 @@ describe('AI Coach Language Policy & Intent Detection', () => {
     };
 
     const sysInst = buildCoachSystemInstruction(ctx);
-    expect(sysInst).toContain('Target practice language: Japanese');
+    expect(sysInst).toContain('Learning Language (target practice language): Japanese');
   });
 
   it('Scenario 6: Multi-turn conversation history maintains context', () => {
@@ -130,7 +131,7 @@ describe('AI Coach Language Policy & Intent Detection', () => {
       messages: [{ role: 'user', content: 'Bonjour!' }],
     };
     const beginnerSys = buildCoachSystemInstruction(beginnerCtx);
-    expect(beginnerSys).toContain('Target practice language: French');
+    expect(beginnerSys).toContain('Learning Language (target practice language): French');
     expect(beginnerSys).toContain('A1-A2');
   });
 

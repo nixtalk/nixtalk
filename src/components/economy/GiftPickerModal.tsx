@@ -9,15 +9,24 @@ import {
   Loader2,
   Minus,
   Plus,
+  Sparkles,
 } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
+import { SmartSelect } from '../common/SmartSelect';
+import { auth } from '../../lib/firebase';
+import { fetchReadOnlyEconomySummary } from '../../lib/economyReadOnlyFallback';
 import {
   fetchEconomySummary,
   generateClientIdempotencyKey,
   sendVirtualGift,
 } from '../../lib/economyService';
-import { isVipRankSufficient, resolveGiftDiscountPct } from '../../lib/economyConfig';
+import {
+  DEFAULT_GIFT_CATALOG,
+  isVipRankSufficient,
+  resolveGiftDiscountPct,
+} from '../../lib/economyConfig';
+import { filterGiftCatalogItems } from '../../lib/diamondPrestigeConfig';
 import type {
   EconomySummaryResponse,
   GiftCatalogItem,
@@ -66,6 +75,8 @@ export const GiftPickerModal: React.FC<GiftPickerModalProps> = ({
   const [confirmStep, setConfirmStep] = useState(false);
   const [pendingIdempotencyKey, setPendingIdempotencyKey] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [isReadOnlyFallback, setIsReadOnlyFallback] = useState(false);
+  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!isOpen) return;
@@ -73,6 +84,7 @@ export const GiftPickerModal: React.FC<GiftPickerModalProps> = ({
     setSuccessMsg(null);
     setConfirmStep(false);
     setPendingIdempotencyKey(null);
+    setIsReadOnlyFallback(false);
     setSelectedCategory('all');
     setQuantity(1);
     setSelectedRecipientUid(initialRecipientUid || recipients[0]?.uid || '');
@@ -88,7 +100,23 @@ export const GiftPickerModal: React.FC<GiftPickerModalProps> = ({
         );
         setSelectedGiftId(prev => prev || firstEligible?.id || res.gifts[0]?.id || '');
       })
-      .catch(err => {
+      .catch(async err => {
+        const uid = auth.currentUser?.uid;
+        if (err?.code === 'firestore_permission_denied' && uid && uid !== 'user_current') {
+          try {
+            const fallback = await fetchReadOnlyEconomySummary(uid);
+            setSummary(fallback);
+            setIsReadOnlyFallback(true);
+            const fallbackGifts = fallback.gifts.length > 0 ? fallback.gifts : DEFAULT_GIFT_CATALOG;
+            const firstEligible = fallbackGifts.find(
+              g => g.active && (!g.isRoomOnly || contextType === 'voice_room')
+            );
+            setSelectedGiftId(prev => prev || firstEligible?.id || fallbackGifts[0]?.id || '');
+            return;
+          } catch {
+            // Fall through to honest error state below
+          }
+        }
         setError(err?.message || 'Could not load Diamond wallet.');
       })
       .finally(() => setLoading(false));
@@ -150,15 +178,15 @@ export const GiftPickerModal: React.FC<GiftPickerModalProps> = ({
   const canAfford = pricing.totalCost > 0 && availableForFunding >= pricing.totalCost;
 
   const filteredGifts = useMemo(() => {
-    const activeGifts = (summary?.gifts || [])
-      .filter(g => g.active)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-    if (selectedCategory === 'all') return activeGifts;
-    return activeGifts.filter(g => g.category === selectedCategory);
+    const sourceGifts = summary?.gifts || [];
+    return filterGiftCatalogItems(sourceGifts, {
+      category: selectedCategory,
+      includeExpired: true,
+    });
   }, [summary, selectedCategory]);
 
   const handleOpenConfirm = () => {
-    if (!selectedGift || !selectedRecipientUid || !canAfford) return;
+    if (isReadOnlyFallback || !selectedGift || !selectedRecipientUid || !canAfford) return;
     setError(null);
     setPendingIdempotencyKey(generateClientIdempotencyKey('gift'));
     setConfirmStep(true);
@@ -290,26 +318,34 @@ export const GiftPickerModal: React.FC<GiftPickerModalProps> = ({
           </div>
         ) : (
           <>
+            {isReadOnlyFallback && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Read-only catalog preview:</strong> Sending gifts is disabled because server-side Firestore IAM access is unavailable on Starter Tier.
+                </span>
+              </div>
+            )}
+
             {/* Recipient Selector (for multi-participant Voice Rooms) */}
             {recipients.length > 1 ? (
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
                   Recipient
                 </label>
-                <select
+                <SmartSelect
                   value={selectedRecipientUid}
-                  onChange={e => {
-                    setSelectedRecipientUid(e.target.value);
+                  onChange={val => {
+                    setSelectedRecipientUid(val);
                     setConfirmStep(false);
                   }}
-                  className="w-full min-h-[44px] px-3 rounded-xl text-sm bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-[#25213D] dark:text-white"
-                >
-                  {recipients.map(r => (
-                    <option key={r.uid} value={r.uid}>
-                      {r.name}{r.roleLabel ? ` (${r.roleLabel})` : ''}
-                    </option>
-                  ))}
-                </select>
+                  options={recipients.map(r => ({
+                    value: r.uid,
+                    label: `${r.name}${r.roleLabel ? ` (${r.roleLabel})` : ''}`,
+                  }))}
+                  placeholder="Select recipient"
+                  ariaLabel="Select gift recipient"
+                />
               </div>
             ) : recipients[0] ? (
               <div className="flex items-center justify-between text-xs px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363]">
@@ -452,12 +488,33 @@ export const GiftPickerModal: React.FC<GiftPickerModalProps> = ({
                       {!elig.allowed && (
                         <Lock className="w-3.5 h-3.5 text-slate-400 absolute top-2 left-2" />
                       )}
-                      <span className="text-2xl leading-none py-1">{gift.icon}</span>
+                      {gift.animationKey && (
+                        <span
+                          className="absolute bottom-1.5 right-1.5 text-[#7655F6]/80"
+                          title={`Animation preview: ${gift.animationKey.replace(/_/g, ' ')}`}
+                        >
+                          <Sparkles className="w-3 h-3" />
+                        </span>
+                      )}
+                      {gift.imageUrl && !failedImageIds[gift.id] ? (
+                        <img
+                          src={gift.imageUrl}
+                          alt={gift.name}
+                          onError={() => setFailedImageIds(prev => ({ ...prev, [gift.id]: true }))}
+                          className="w-9 h-9 object-contain my-0.5 rounded-lg"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <span className="text-2xl leading-none py-1">{gift.icon}</span>
+                      )}
                       <span className="text-xs font-bold text-[#25213D] dark:text-white truncate max-w-full">
                         {gift.name}
                       </span>
                       <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
                         {gift.diamondCost.toLocaleString()} 💎
+                      </span>
+                      <span className="text-[9px] font-medium text-slate-500 dark:text-slate-400">
+                        {gift.isVipOnly ? 'Purchased only' : 'Purchased / Reward'}
                       </span>
                       {!elig.allowed && elig.reason && (
                         <span className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
@@ -533,6 +590,7 @@ export const GiftPickerModal: React.FC<GiftPickerModalProps> = ({
                 size="sm"
                 leftIcon={<Gift className="w-4 h-4" />}
                 disabled={
+                  isReadOnlyFallback ||
                   !selectedRecipientUid ||
                   !selectedGift ||
                   !giftEligibility(selectedGift).allowed ||
@@ -540,7 +598,9 @@ export const GiftPickerModal: React.FC<GiftPickerModalProps> = ({
                 }
                 onClick={handleOpenConfirm}
               >
-                {canAfford
+                {isReadOnlyFallback
+                  ? 'Sending Unavailable (Read-Only)'
+                  : canAfford
                   ? `Review & Send (${pricing.totalCost.toLocaleString()})`
                   : 'Insufficient Diamonds'}
               </Button>

@@ -7,6 +7,10 @@ import {
   verifyAndParseProviderWebhook,
   type ParsedWebhookEvent,
 } from './economyEngine';
+import {
+  getXsollaAdapterInfo,
+  verifyAndParseXsollaWebhook,
+} from './xsollaAdapter';
 
 export interface WebhookVerifyInput {
   rawBody: string;
@@ -57,6 +61,43 @@ const NOT_IMPLEMENTED_ADAPTER = (
 });
 
 export const PAYMENT_ADAPTER_REGISTRY: Record<PaymentAdapterId, PaymentProviderAdapter> = {
+  xsolla: {
+    id: 'xsolla',
+    getInfo: env => getXsollaAdapterInfo(env),
+    verifyWebhook: input => {
+      const res = verifyAndParseXsollaWebhook({
+        rawBody: input.rawBody,
+        body: input.body,
+        headers: input.headers,
+        secret: input.secret,
+        env: input.env,
+      });
+      if (!res.ok) return res;
+      if (
+        res.event.eventType !== 'payment_succeeded' &&
+        res.event.eventType !== 'payment_refunded' &&
+        res.event.eventType !== 'payment_reversed'
+      ) {
+        return {
+          ok: false,
+          statusCode: 400,
+          error: `Xsolla event '${res.event.eventType}' does not trigger a Diamond ledger settlement.`,
+          code: 'non_settlement_event',
+        };
+      }
+      return {
+        ok: true,
+        event: {
+          eventId: res.event.eventId,
+          eventType: res.event.eventType,
+          orderId: res.event.orderId,
+          amountCents: res.event.amountCents,
+          currency: res.event.currency,
+        },
+      };
+    },
+  },
+
   stripe: makeDelegateAdapter('stripe', env => {
     const configured = Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET);
     return {

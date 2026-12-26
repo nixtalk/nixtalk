@@ -6,9 +6,9 @@
 export const APP_CONFIG = {
   // Canonical public published URL for shared links and voice room invitations.
   SHARED_ORIGIN: import.meta.env.VITE_PUBLIC_URL || import.meta.env.VITE_APP_URL || '',
-  
-  // Development deployment URL
-  STABLE_ORIGIN: 'https://ais-dev-nlu5hjmjl4nzvqn3iop722-313043924079.asia-east1.run.app',
+
+  // Stable origin derived from deployment environment (never hardcoded to preview hosts).
+  STABLE_ORIGIN: import.meta.env.VITE_PUBLIC_URL || import.meta.env.VITE_APP_URL || '',
 };
 
 /**
@@ -28,8 +28,8 @@ export function isRestrictedPreviewUrl(url?: string): boolean {
  * Returns the best available base URL for sharing and deep linking.
  * 
  * 1. Checks VITE_PUBLIC_URL or VITE_APP_URL environment variable.
- * 2. If running on a public custom domain, uses window.location.origin.
- * 3. Falls back to window.location.origin or preview origin.
+ * 2. If running in a browser, uses window.location.origin.
+ * 3. Returns empty string in non-browser contexts without configured public URL.
  */
 export function getAppBaseUrl(): string {
   // Priority 1: User-defined public URL via environment variables
@@ -43,7 +43,7 @@ export function getAppBaseUrl(): string {
     return window.location.origin.replace(/\/$/, '');
   }
 
-  return 'https://ais-pre-nlu5hjmjl4nzvqn3iop722-313043924079.asia-east1.run.app';
+  return '';
 }
 
 /**

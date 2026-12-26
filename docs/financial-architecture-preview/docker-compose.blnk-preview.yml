@@ -1,0 +1,85 @@
+# Isolated Preview/Testing Environment — Blnk Finance (Apache 2.0) + PostgreSQL + Redis
+# NOTE: Local/preview testing ONLY. Do NOT use these default local values in production.
+# Docker is not installed inside the AI Studio preview container; run this on your local machine
+# or a dedicated VPS: `docker compose -f docker-compose.blnk-preview.yml --env-file .env.preview up -d`
+
+name: nixtalk-financial-preview
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: nixtalk-blnk-postgres-preview
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${BLNK_POSTGRES_DB:-blnk_preview}
+      POSTGRES_USER: ${BLNK_POSTGRES_USER:-blnk_preview}
+      POSTGRES_PASSWORD: ${BLNK_POSTGRES_PASSWORD:?Set BLNK_POSTGRES_PASSWORD in .env.preview}
+    volumes:
+      - blnk_preview_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${BLNK_POSTGRES_USER:-blnk_preview} -d ${BLNK_POSTGRES_DB:-blnk_preview}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - nixtalk_ledger_internal
+
+  redis:
+    image: redis:7-alpine
+    container_name: nixtalk-blnk-redis-preview
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - blnk_preview_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - nixtalk_ledger_internal
+
+  blnk:
+    image: ghcr.io/blnkfinance/blnk:latest
+    container_name: nixtalk-blnk-server-preview
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      BLNK_DATA_SOURCE_DNS: postgres://${BLNK_POSTGRES_USER:-blnk_preview}:${BLNK_POSTGRES_PASSWORD}@postgres:5432/${BLNK_POSTGRES_DB:-blnk_preview}?sslmode=disable
+      BLNK_REDIS_DNS: redis://redis:6379
+      BLNK_SERVER_PORT: "5001"
+      BLNK_SECRET_KEY: ${BLNK_API_KEY:?Set BLNK_API_KEY in .env.preview}
+    ports:
+      # Bind to localhost ONLY so the ledger is never publicly exposed without the Express auth gateway
+      - "127.0.0.1:5001:5001"
+    networks:
+      - nixtalk_ledger_internal
+
+  blnk-worker:
+    image: ghcr.io/blnkfinance/blnk:latest
+    container_name: nixtalk-blnk-worker-preview
+    restart: unless-stopped
+    command: ["/app/blnk", "workers"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      BLNK_DATA_SOURCE_DNS: postgres://${BLNK_POSTGRES_USER:-blnk_preview}:${BLNK_POSTGRES_PASSWORD}@postgres:5432/${BLNK_POSTGRES_DB:-blnk_preview}?sslmode=disable
+      BLNK_REDIS_DNS: redis://redis:6379
+      BLNK_SECRET_KEY: ${BLNK_API_KEY:?Set BLNK_API_KEY in .env.preview}
+    networks:
+      - nixtalk_ledger_internal
+
+volumes:
+  blnk_preview_pgdata:
+  blnk_preview_redisdata:
+
+networks:
+  nixtalk_ledger_internal:
+    driver: bridge

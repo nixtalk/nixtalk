@@ -441,7 +441,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         className="hidden"
       />
 
-      <div className="max-w-3xl mx-auto w-full space-y-4 sm:space-y-5">
+      <div className="max-w-4xl mx-auto w-full space-y-4 sm:space-y-5">
         {/* Desktop Header */}
         <div className="hidden md:flex items-center justify-between gap-4 pb-3 border-b border-slate-200 dark:border-[#2B2363]">
           <div>

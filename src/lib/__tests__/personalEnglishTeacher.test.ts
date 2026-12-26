@@ -355,7 +355,7 @@ describe('Personal AI English Teacher — 7 Teaching Modes, Grammar Topic Ground
 
     expect(
       resolveEffectiveTeachingMode({ requestedMode: 'grammar', message: 'hi' })
-    ).toEqual({ mode: 'grammar', source: 'explicit' });
+    ).toEqual({ mode: 'grammar', source: 'explicit', intent: 'grammar_correction' });
 
     expect(
       resolveEffectiveTeachingMode({ requestedMode: 'auto', message: 'What should I revise today?' }).mode
@@ -390,7 +390,7 @@ describe('Personal AI English Teacher — 7 Teaching Modes, Grammar Topic Ground
           },
         },
       })
-    ).toEqual({ mode: 'practice', source: 'session_pending_exercise' });
+    ).toEqual({ mode: 'practice', source: 'session_pending_exercise', intent: 'quiz_assessment' });
   });
 
   it('matches real topics from all 232 Academy grammar topics and strips fabricated topicIds', () => {
@@ -552,11 +552,11 @@ describe('Personal AI English Teacher — 7 Teaching Modes, Grammar Topic Ground
       },
     });
 
-    expect(sys).toContain('Support / explanation language: Urdu');
-    expect(sys).toContain('Target practice language: English');
-    expect(sys).toContain('Active Teaching Mode (grammar, source=explicit)');
-    expect(sys).toContain("Never automatically change the learner's chosen CEFR level");
-    expect(sys).toContain('NEVER invent progress, scores, weak areas, or fake IELTS/PTE official band claims');
+    expect(sys).toContain('Explanation Language (support, grammar notes, corrections, and explanations): Urdu');
+    expect(sys).toContain('Learning Language (target practice language): English');
+    expect(sys).toContain('Detected Intent (grammar_correction, capability=grammar, source=explicit)');
+    expect(sys).toContain('NEVER auto-change it');
+    expect(sys).toContain('NEVER invent progress, scores, weak areas, completed exercises, or fake IELTS/PTE official band claims');
     expect(sys).toContain(matchedTopics[0].topicId);
 
     const userPrompt = buildCoachPrompt({
@@ -801,6 +801,22 @@ describe('Personal AI English Teacher — HTTP/SSE API Integration, Isolation & 
       expect(body.data.activities[1].topicId).not.toBe('fabricated_topic_xyz');
       expect(capturedPrompt).toContain('Make today focused on speaking');
       expect(capturedPrompt).toContain('Never fabricate past scores');
+
+      const sanitizedWithoutId = sanitizeGeneratedDailyPlan({
+        dailyGoal: 'Practice speaking',
+        activities: [],
+      });
+      expect('id' in sanitizedWithoutId).toBe(false);
+      expect('summaryReason' in sanitizedWithoutId).toBe(false);
+
+      const savedPlans = Array.from(store.entries()).filter(([k]) =>
+        k.startsWith('users/user_alice/dailyPlans/')
+      );
+      expect(savedPlans.length).toBeGreaterThan(0);
+      for (const [, docData] of savedPlans) {
+        expect('id' in docData).toBe(false);
+        expect(Object.values(docData).every(v => v !== undefined)).toBe(true);
+      }
     } finally {
       await srvOnline.close();
     }

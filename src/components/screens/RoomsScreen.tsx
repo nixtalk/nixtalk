@@ -52,6 +52,7 @@ import {
   getCachedTranslation,
   resolveEffectiveTranslationLanguage,
 } from '../../lib/translationService';
+import { getSupportedLanguageOptions, resolveSupportedLanguage } from '../../lib/languageUtils';
 import { computeContentHash } from '../../lib/translationPolicy';
 import {
   createVoiceRoom,
@@ -197,6 +198,9 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
   const [openRoomMsgMenuId, setOpenRoomMsgMenuId] = useState<string | null>(null);
   const [roomTranslationsById, setRoomTranslationsById] = useState<
     Record<string, MessageTranslationUiEntry>
+  >({});
+  const [roomTranslationOverrideByRoomId, setRoomTranslationOverrideByRoomId] = useState<
+    Record<string, string>
   >({});
   const autoTranslatedRoomMsgKeysRef = useRef<Set<string>>(new Set());
 
@@ -753,15 +757,37 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
     };
   }, [openRoomMsgMenuId]);
 
-  const effectiveRoomTranslationTarget = React.useMemo(
+  const globalRoomTranslationTarget = React.useMemo(
     () => resolveEffectiveTranslationLanguage(currentUser),
     [
       currentUser.preferredTranslationLanguage,
       currentUser.preferredTranslationLanguageCode,
+      currentUser.explanationLanguage,
+      currentUser.explanationLanguageCode,
       currentUser.nativeLanguages,
       currentUser.nativeLanguageCode,
     ]
   );
+
+  const activeRoomTranslationOverride =
+    activeRoomId ? roomTranslationOverrideByRoomId[activeRoomId] || '' : '';
+
+  const effectiveRoomTranslationTarget = React.useMemo(() => {
+    if (activeRoomTranslationOverride) {
+      const resolved = resolveSupportedLanguage(activeRoomTranslationOverride);
+      if (resolved) {
+        return {
+          name: resolved.name,
+          code: resolved.code,
+          flag: resolved.flag,
+          dir: resolved.dir,
+        };
+      }
+    }
+    return globalRoomTranslationTarget;
+  }, [activeRoomTranslationOverride, globalRoomTranslationTarget]);
+
+  const roomTranslationOptions = React.useMemo(() => getSupportedLanguageOptions(), []);
 
   // Reset per-user room translation state when switching rooms or accounts
   useEffect(() => {
@@ -2555,26 +2581,55 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
         {showRoomChat && (
           <aside className="hidden lg:flex w-80 xl:w-96 border-l border-slate-200 dark:border-[#2B2363] bg-slate-50/70 dark:bg-[#130F35]/70 flex-col overflow-hidden shrink-0 animate-in slide-in-from-right duration-200">
             {/* Sidebar Header */}
-            <div className="p-4 border-b border-slate-200 dark:border-[#2B2363] flex items-center justify-between shrink-0 bg-white/60 dark:bg-[#18143F]/60 backdrop-blur-xs">
-              <div className="flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-[#7958F5]" />
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-[#2B2363] flex items-center justify-between gap-2 shrink-0 bg-white/60 dark:bg-[#18143F]/60 backdrop-blur-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="w-4 h-4 text-[#7958F5] shrink-0" />
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 truncate">
                   Room Chat
                 </h4>
                 {roomMessages.length > 0 && (
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#7958F5]/10 text-[#7958F5] dark:text-[#a085ff]">
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#7958F5]/10 text-[#7958F5] dark:text-[#a085ff] shrink-0">
                     {roomMessages.length}
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setShowRoomChat(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-[#2B2363]/50 transition-colors cursor-pointer"
-                title="Close Chat"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {activeRoomId && (
+                  <select
+                    aria-label="Room translation language override"
+                    title="Translate messages in this room only (does not change global preference)"
+                    value={activeRoomTranslationOverride}
+                    onChange={e => {
+                      const next = e.target.value;
+                      setRoomTranslationOverrideByRoomId(prev => {
+                        const updated = { ...prev };
+                        if (!next) {
+                          delete updated[activeRoomId];
+                        } else {
+                          updated[activeRoomId] = next;
+                        }
+                        return updated;
+                      });
+                    }}
+                    className="h-7 max-w-[116px] px-1.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#7958F5] cursor-pointer"
+                  >
+                    <option value="">Default ({globalRoomTranslationTarget.name})</option>
+                    {roomTranslationOptions.map(lang => (
+                      <option key={lang.id} value={lang.name}>
+                        {lang.flag} {lang.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowRoomChat(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-[#2B2363]/50 transition-colors cursor-pointer"
+                  title="Close Chat"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {/* Independent Scrollable Message List */}
@@ -2710,26 +2765,55 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
       {/* Mobile Dedicated Chat Drawer (Below stage, does not obscure speakers) */}
       {showRoomChat && (
         <div className="lg:hidden border-t border-slate-200 dark:border-[#2B2363] bg-slate-50 dark:bg-[#130F35] flex flex-col max-h-[48vh] shrink-0 animate-in slide-in-from-bottom duration-200">
-          <div className="px-3.5 py-2 border-b border-slate-200 dark:border-[#2B2363] flex items-center justify-between shrink-0 bg-white dark:bg-[#18143F]">
-            <div className="flex items-center gap-2">
-              <MessageSquare className="w-3.5 h-3.5 text-[#7958F5]" />
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+          <div className="px-3.5 py-2 border-b border-slate-200 dark:border-[#2B2363] flex items-center justify-between gap-2 shrink-0 bg-white dark:bg-[#18143F]">
+            <div className="flex items-center gap-2 min-w-0">
+              <MessageSquare className="w-3.5 h-3.5 text-[#7958F5] shrink-0" />
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 truncate">
                 In-Room Chat
               </h4>
               {roomMessages.length > 0 && (
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#7958F5]/10 text-[#7958F5]">
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#7958F5]/10 text-[#7958F5] shrink-0">
                   {roomMessages.length}
                 </span>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setShowRoomChat(false)}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-              aria-label="Close In-Room Chat"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {activeRoomId && (
+                <select
+                  aria-label="In-room translation language override"
+                  title="Translate messages in this room only"
+                  value={activeRoomTranslationOverride}
+                  onChange={e => {
+                    const next = e.target.value;
+                    setRoomTranslationOverrideByRoomId(prev => {
+                      const updated = { ...prev };
+                      if (!next) {
+                        delete updated[activeRoomId];
+                      } else {
+                        updated[activeRoomId] = next;
+                      }
+                      return updated;
+                    });
+                  }}
+                  className="h-8 max-w-[110px] px-1.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                >
+                  <option value="">Default ({globalRoomTranslationTarget.name})</option>
+                  {roomTranslationOptions.map(lang => (
+                    <option key={lang.id} value={lang.name}>
+                      {lang.flag} {lang.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowRoomChat(false)}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close In-Room Chat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto scroll-touch p-3 space-y-2.5">
@@ -2875,7 +2959,7 @@ export const RoomsScreen: React.FC<RoomsScreenProps> = ({
         </div>
       ) : (
         /* Discovery Rooms Grid View */
-        <div className="max-w-5xl mx-auto w-full flex-1 overflow-y-auto scroll-touch space-y-4">
+        <div className="max-w-6xl mx-auto w-full flex-1 overflow-y-auto scroll-touch space-y-4">
           {/* Room Ended Notification Banner */}
           {roomEndedNotice && (
             <div className="p-3.5 rounded-2xl bg-[#7655F6]/10 border border-[#7655F6]/30 flex items-center justify-between gap-3 animate-in fade-in">

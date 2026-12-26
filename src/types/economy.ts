@@ -557,6 +557,7 @@ export interface PaymentProviderAvailability {
 
 export type PaymentAdapterId =
   | PaymentProviderId
+  | 'xsolla'
   | 'safepay'
   | 'raast'
   | 'google_play_billing'

@@ -967,7 +967,7 @@ export const LearnPracticeHub: React.FC<LearnPracticeHubProps> = ({
   // 5. Writing Practice Mode
   if (mode === 'writing') {
     return (
-      <div className="space-y-5 max-w-4xl mx-auto">
+      <div className="space-y-5 max-w-6xl mx-auto w-full">
         {renderSubHeader('Writing Practice', `${targetLanguage} · ${normalizedLevel}`)}
         <WritingEvaluator
           userId={userId}
@@ -990,7 +990,7 @@ export const LearnPracticeHub: React.FC<LearnPracticeHubProps> = ({
   // 6. Conversation Roleplay Mode
   if (mode === 'roleplay') {
     return (
-      <div className="space-y-5 max-w-4xl mx-auto">
+      <div className="space-y-5 max-w-6xl mx-auto w-full">
         {renderSubHeader('Short Conversational Roleplay', 'Pick a real-world situation to start with Nix')}
         <div className="bg-white dark:bg-[#18143F] rounded-3xl p-4 sm:p-6 border border-slate-200 dark:border-[#2B2363]">
           <TutorScenarioSelector
@@ -1005,7 +1005,7 @@ export const LearnPracticeHub: React.FC<LearnPracticeHubProps> = ({
 
   // 7. Guided Courses & Structured Lessons
   return (
-    <div className="space-y-5 max-w-5xl mx-auto">
+    <div className="space-y-5 max-w-6xl mx-auto w-full">
       {renderSubHeader('Guided Lessons', `${targetLanguage} curriculum`)}
       {selectedCourse && selectedLesson ? (
         <StructuredLessonView

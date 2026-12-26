@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   AppTab,
   Conversation,
@@ -88,11 +88,12 @@ function AppContent() {
   const [authSubView, setAuthSubView] = useState<'auth' | 'forgot-password'>('auth');
   const [forgotPrefillEmail, setForgotPrefillEmail] = useState('');
 
+  const VALID_APP_TABS: AppTab[] = ['chats', 'rooms', 'discover', 'learn', 'coach', 'profile', 'settings'];
+
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
     try {
       const hash = window.location.hash.replace('#', '') as AppTab;
-      const validTabs: AppTab[] = ['chats', 'rooms', 'discover', 'learn', 'profile', 'settings'];
-      if (validTabs.includes(hash)) {
+      if (VALID_APP_TABS.includes(hash)) {
         return hash;
       }
     } catch {
@@ -101,7 +102,37 @@ function AppContent() {
     return 'chats';
   });
 
+  const activeTabRef = useRef<AppTab>(activeTab);
+  activeTabRef.current = activeTab;
+
+  const previousTabBeforeCoachRef = useRef<AppTab>('learn');
+  const [hasVisitedLearn, setHasVisitedLearn] = useState<boolean>(
+    () => activeTab === 'learn' || activeTab === 'coach'
+  );
+  const [learnTabRequest, setLearnTabRequest] = useState<{
+    tab: 'home' | 'progress' | 'coach';
+    nonce: number;
+  } | null>(() => (activeTab === 'coach' ? { tab: 'coach', nonce: 1 } : null));
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+
+  const requestLearnSubTab = useCallback((tab: 'home' | 'progress' | 'coach') => {
+    setHasVisitedLearn(true);
+    setLearnTabRequest(prev => ({ tab, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
+
   const handleTabChange = (tab: AppTab) => {
+    setIsMobileSidebarOpen(false);
+    if (tab === 'coach') {
+      if (activeTab !== 'coach') {
+        previousTabBeforeCoachRef.current = activeTab === 'settings' ? 'learn' : activeTab;
+      }
+      requestLearnSubTab('coach');
+    } else if (tab === 'learn') {
+      setHasVisitedLearn(true);
+      if (activeTab === 'coach') {
+        requestLearnSubTab('home');
+      }
+    }
     setActiveTab(tab);
     try {
       if (window.location.hash !== `#${tab}`) {
@@ -112,6 +143,51 @@ function AppContent() {
     }
   };
 
+  const handleOpenLearningProgress = () => {
+    setIsMobileSidebarOpen(false);
+    requestLearnSubTab('progress');
+    setActiveTab('learn');
+    try {
+      if (window.location.hash !== '#learn') {
+        window.history.pushState(null, '', '#learn');
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleEnterCoachFromLearn = useCallback(() => {
+    if (activeTabRef.current !== 'coach') {
+      previousTabBeforeCoachRef.current = 'learn';
+      setActiveTab('coach');
+      try {
+        if (window.location.hash !== '#coach') {
+          window.history.pushState(null, '', '#coach');
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const handleExitNixCoach = useCallback(() => {
+    const returnTab = previousTabBeforeCoachRef.current;
+    const targetTab: AppTab =
+      returnTab && returnTab !== 'coach' ? returnTab : 'learn';
+    if (targetTab === 'learn') {
+      requestLearnSubTab('home');
+    }
+    setIsInNixCoach(false);
+    setActiveTab(targetTab);
+    try {
+      if (window.location.hash !== `#${targetTab}`) {
+        window.history.pushState(null, '', `#${targetTab}`);
+      }
+    } catch {
+      // ignore
+    }
+  }, [requestLearnSubTab]);
+
   useEffect(() => {
     const syncUrlState = () => {
       try {
@@ -120,8 +196,13 @@ function AppContent() {
           setActiveAuthAction(parsedAction);
         }
         const hash = window.location.hash.replace('#', '') as AppTab;
-        const validTabs: AppTab[] = ['chats', 'rooms', 'discover', 'learn', 'profile', 'settings'];
-        if (validTabs.includes(hash)) {
+        if (VALID_APP_TABS.includes(hash)) {
+          setIsMobileSidebarOpen(false);
+          if (hash === 'coach') {
+            requestLearnSubTab('coach');
+          } else if (hash === 'learn') {
+            requestLearnSubTab('home');
+          }
           setActiveTab(hash);
         }
       } catch {
@@ -144,6 +225,7 @@ function AppContent() {
   const [liveActiveRoomsCount, setLiveActiveRoomsCount] = useState<number>(0);
   const [isMobileChatThreadOpen, setIsMobileChatThreadOpen] = useState(false);
   const [isInActiveVoiceRoom, setIsInActiveVoiceRoom] = useState(false);
+  const [isInNixCoach, setIsInNixCoach] = useState(false);
   const [mobileSettingsShell, setMobileSettingsShell] = useState<MobileShellOverride | null>(null);
   const [mobileLearnShell, setMobileLearnShell] = useState<MobileShellOverride | null>(null);
   const [mobileProfileShell, setMobileProfileShell] = useState<MobileShellOverride | null>(null);
@@ -950,8 +1032,11 @@ function AppContent() {
       ? mobileProfileShell
       : null;
 
+  const isDedicatedNixCoach = activeTab === 'coach' || (activeTab === 'learn' && isInNixCoach);
+
   const hideMobileBottomNav =
     isImmersiveMobile ||
+    isDedicatedNixCoach ||
     activeTab === 'settings' ||
     Boolean(activeMobileOverride?.hideBottomNav);
 
@@ -980,21 +1065,29 @@ function AppContent() {
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Desktop Left Sidebar */}
-        <Sidebar
-          activeTab={activeTab}
-          onTabChange={handleTabChange}
-          currentUser={effectiveCurrentUser}
-          unreadMessagesCount={totalUnreadCount}
-          unreadNotificationsCount={notificationUiSummary.unseenCount}
-          shouldShakeBell={notificationUiSummary.shouldShakeBell}
-          activeRoomsCount={liveActiveRoomsCount}
-          todayLearningMinutes={sidebarLearningMetrics?.todayMinutes ?? 0}
-          totalPracticeMinutes={sidebarLearningMetrics?.totalMinutes}
-          learningStreakDays={sidebarLearningMetrics?.streakDays}
-          onOpenSettings={() => handleTabChange('settings')}
-          onOpenNotifications={() => setIsNotificationsOpen(true)}
-        />
+        {/* Desktop Left Sidebar + Mobile Slide-Over Drawer (replaced by dedicated NixCoach sidebar when active) */}
+        {!isDedicatedNixCoach && (
+          <Sidebar
+            activeTab={activeTab}
+            onTabChange={handleTabChange}
+            currentUser={effectiveCurrentUser}
+            unreadMessagesCount={totalUnreadCount}
+            unreadNotificationsCount={notificationUiSummary.unseenCount}
+            shouldShakeBell={notificationUiSummary.shouldShakeBell}
+            activeRoomsCount={liveActiveRoomsCount}
+            todayLearningMinutes={sidebarLearningMetrics?.todayMinutes ?? 0}
+            totalPracticeMinutes={sidebarLearningMetrics?.totalMinutes}
+            learningStreakDays={sidebarLearningMetrics?.streakDays}
+            mobileOpen={isMobileSidebarOpen}
+            onCloseMobile={() => setIsMobileSidebarOpen(false)}
+            onOpenProgress={handleOpenLearningProgress}
+            onOpenSettings={() => handleTabChange('settings')}
+            onOpenNotifications={() => {
+              setIsMobileSidebarOpen(false);
+              setIsNotificationsOpen(true);
+            }}
+          />
+        )}
 
         {/* Main Application Area */}
         <main
@@ -1002,14 +1095,15 @@ function AppContent() {
             hideMobileBottomNav ? 'pb-0' : 'pb-[calc(3.75rem+env(safe-area-inset-bottom,0px))] md:pb-0'
           }`}
         >
-          {/* Mobile Top Header (hidden during immersive full-screen mobile thread/room which have own back headers) */}
-          {!isImmersiveMobile && (
+          {/* Mobile Top Header (hidden during immersive full-screen mobile thread/room or dedicated NixCoach) */}
+          {!isImmersiveMobile && !isDedicatedNixCoach && (
             <MobileTopBar
               activeTab={activeTab}
               titleOverride={activeMobileOverride?.title}
               subtitleOverride={activeMobileOverride?.subtitle}
               rightAction={activeMobileOverride?.rightAction}
               onBack={activeMobileOverride?.showBack ? activeMobileOverride.onBack : undefined}
+              onOpenMenu={() => setIsMobileSidebarOpen(true)}
               hideUtilityActions={activeMobileOverride?.hideUtilityActions}
               unreadNotificationsCount={notificationUiSummary.unseenCount}
               shouldShakeBell={notificationUiSummary.shouldShakeBell}
@@ -1064,12 +1158,29 @@ function AppContent() {
               />
             )}
 
-            {activeTab === 'learn' && (
-              <LearnScreen
-                currentUser={effectiveCurrentUser}
-                onLearningMetricsChange={setSidebarLearningMetrics}
-                onMobileShellStateChange={setMobileLearnShell}
-              />
+            {(hasVisitedLearn || activeTab === 'learn' || activeTab === 'coach') && (
+              <div
+                className={
+                  activeTab === 'learn' || activeTab === 'coach'
+                    ? 'flex-1 flex h-full min-h-0 overflow-hidden'
+                    : 'hidden'
+                }
+              >
+                <LearnScreen
+                  currentUser={effectiveCurrentUser}
+                  isActiveView={activeTab === 'learn' || activeTab === 'coach'}
+                  externalTabRequest={learnTabRequest}
+                  onLearningMetricsChange={setSidebarLearningMetrics}
+                  onMobileShellStateChange={setMobileLearnShell}
+                  onNixCoachActiveChange={setIsInNixCoach}
+                  onRequestEnterCoach={handleEnterCoachFromLearn}
+                  onRequestExitCoach={handleExitNixCoach}
+                  unreadNotificationsCount={notificationUiSummary.unseenCount}
+                  shouldShakeBell={notificationUiSummary.shouldShakeBell}
+                  onOpenNotifications={() => setIsNotificationsOpen(true)}
+                  onOpenProfile={() => handleTabChange('profile')}
+                />
+              </div>
             )}
 
             {activeTab === 'profile' && (

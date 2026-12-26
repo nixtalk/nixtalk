@@ -34,6 +34,8 @@ import {
   Trophy,
   Flame,
   Clock,
+  Copy,
+  ChevronDown,
 } from 'lucide-react';
 import { UserProfile } from '../../types';
 import { Button } from '../common/Button';
@@ -83,13 +85,19 @@ import {
   subscribeToLatestDailyPlan,
 } from '../../lib/learningService';
 import {
+  COACH_PERSONALITY_OPTIONS,
+  CoachPersonalityId,
+  DefaultTeachingPreference,
   buildConversationRecapSummary,
   LearnLevelTier,
+  normalizeCoachPersonality,
   normalizeCoachSessionContext,
   normalizeCompanionMemory,
+  normalizeDefaultTeachingPreference,
   normalizeLearnLevel,
   recordMistakeEvidence,
   recordSuccessEvidence,
+  toRobotVisualPersonality,
   upsertCompanionMemoryItem,
 } from '../../lib/companionMemory';
 import {
@@ -104,7 +112,7 @@ import { checkInteractiveAnswer } from '../../lib/interactivePracticeEngine';
 import { auth } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { ConversationFeedbackModal } from '../learning/ConversationFeedbackModal';
-import { CompanionMemoryModal } from '../learning/CompanionMemoryModal';
+import { CompanionMemoryModal, CompanionMemoryPanel } from '../learning/CompanionMemoryModal';
 import { DailyPlanView } from '../learning/DailyPlanView';
 import { SpeakingPracticeWidget } from '../learning/SpeakingPracticeWidget';
 import { AnimatedNixRobot, RobotState, RobotPersonality } from '../learning/AnimatedNixRobot';
@@ -112,6 +120,17 @@ import { TutorScenario, TUTOR_SCENARIOS } from '../learning/TutorScenarioSelecto
 import { LearnOnboarding, LearnOnboardingResult } from '../learning/LearnOnboarding';
 import { LearnProgressView } from '../learning/LearnProgressView';
 import { LearningHomeView } from '../learning/LearningHomeView';
+import {
+  NixCoachSidebar,
+  NixCoachView,
+  NIX_COACH_MODE_ITEMS,
+} from '../learning/NixCoachSidebar';
+import { NixCoachTopBar } from '../learning/NixCoachTopBar';
+import { NixCoachStudyPanel } from '../learning/NixCoachStudyPanel';
+import { NixCoachMyChatsView } from '../learning/NixCoachMyChatsView';
+import { NixCoachDashboardView } from '../learning/NixCoachDashboardView';
+import { NixCoachIntroPopover } from '../learning/NixCoachIntroPopover';
+import { NixCoachSettingsView, NixCoachHelpView } from '../learning/NixCoachMetaViews';
 import {
   findSkillTopicById,
   getAcademyLevelMeta,
@@ -128,7 +147,8 @@ import {
   UnifiedQuizHistoryItem,
 } from '../../types/englishAcademy';
 import { getCoursesForTargetLanguage } from '../../lib/courseCatalogData';
-import { getLanguageCode, getSupportedLanguageOptions, resolveSupportedLanguage } from '../../lib/languageUtils';
+import { detectTextDirection, getLanguageCode, getSupportedLanguageOptions, resolveSupportedLanguage } from '../../lib/languageUtils';
+import { getVoiceRecognitionErrorFeedback } from '../../lib/voiceErrors';
 import { resolveEffectiveTranslationLanguage } from '../../lib/translationService';
 import { LANGUAGES, getLanguageByName } from '../../data/languages';
 import { seedCoursesAndLessons } from '../../lib/seedVocabulary';
@@ -162,12 +182,21 @@ const VocabularyBuilderView = React.lazy(() =>
 
 interface LearnScreenProps {
   currentUser?: UserProfile;
+  isActiveView?: boolean;
+  externalTabRequest?: { tab: 'home' | 'progress' | 'coach'; nonce: number } | null;
   onLearningMetricsChange?: (summary: {
     todayMinutes: number;
     totalMinutes: number;
     streakDays: number;
   }) => void;
   onMobileShellStateChange?: (state: MobileShellOverride | null) => void;
+  onNixCoachActiveChange?: (active: boolean) => void;
+  onRequestEnterCoach?: () => void;
+  onRequestExitCoach?: () => void;
+  unreadNotificationsCount?: number;
+  shouldShakeBell?: boolean;
+  onOpenNotifications?: () => void;
+  onOpenProfile?: () => void;
 }
 
 type LearnPrimaryTab =
@@ -203,8 +232,17 @@ function getOnboardingStorageKey(uid?: string): string {
 
 export const LearnScreen: React.FC<LearnScreenProps> = ({
   currentUser,
+  isActiveView = true,
+  externalTabRequest = null,
   onLearningMetricsChange,
   onMobileShellStateChange,
+  onNixCoachActiveChange,
+  onRequestEnterCoach,
+  onRequestExitCoach,
+  unreadNotificationsCount = 0,
+  shouldShakeBell,
+  onOpenNotifications,
+  onOpenProfile,
 }) => {
   const { user, userProfile, updateProfileData } = useAuth();
   const userId = auth.currentUser?.uid || user?.uid || currentUser?.uid || '';
@@ -226,8 +264,10 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
     try {
       const savedUid = localStorage.getItem(getPreferredLangKey(userId));
       if (savedUid) return savedUid;
-      const legacy = localStorage.getItem('nixtalk_preferred_target_lang');
-      if (legacy) return legacy;
+      if (!userId || userId === 'user_current') {
+        const legacy = localStorage.getItem('nixtalk_preferred_target_lang');
+        if (legacy) return legacy;
+      }
     } catch {}
     const active = userProfile || currentUser;
     if (active?.targetLanguageCode) {
@@ -268,12 +308,79 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
   });
 
   // Primary Learn destinations: Learning Home (default), Academy, Exam Prep, Practice, My Progress, AI Teacher
-  const [activeTab, setActiveTab] = useState<LearnPrimaryTab>('home');
+  const [activeTab, setActiveTab] = useState<LearnPrimaryTab>(
+    () => externalTabRequest?.tab || 'home'
+  );
+
+  // Dedicated NixCoach workspace state
+  const [nixCoachView, setNixCoachView] = useState<NixCoachView>('chat');
+  const [nixSidebarCollapsed, setNixSidebarCollapsed] = useState(false);
+  const [nixMobileSidebarOpen, setNixMobileSidebarOpen] = useState(false);
+  const [nixStudyPanelOpen, setNixStudyPanelOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
+  );
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const coachTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Close the right study panel automatically when crossing below xl (1280px)
+  // so resizing desktop -> tablet never pops up a blocking modal overlay.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 1280px)');
+    const handleViewportChange = (e: MediaQueryListEvent) => {
+      if (!e.matches) {
+        setNixStudyPanelOpen(false);
+      }
+    };
+    mq.addEventListener('change', handleViewportChange);
+    return () => mq.removeEventListener('change', handleViewportChange);
+  }, []);
+
+  const handleCopyCoachMessage = (msgId: string, content: string) => {
+    try {
+      navigator.clipboard?.writeText(content).catch(() => {});
+      setCopiedMsgId(msgId);
+      setTimeout(() => {
+        setCopiedMsgId(prev => (prev === msgId ? null : prev));
+      }, 1800);
+    } catch {}
+  };
+
+  const lastExternalTabNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!externalTabRequest) return;
+    if (lastExternalTabNonceRef.current === externalTabRequest.nonce) return;
+    lastExternalTabNonceRef.current = externalTabRequest.nonce;
+    setActiveTab(externalTabRequest.tab);
+    if (externalTabRequest.tab === 'coach') {
+      setNixMobileSidebarOpen(false);
+    }
+  }, [externalTabRequest]);
+
+  const onRequestEnterCoachRef = useRef(onRequestEnterCoach);
+  const onRequestExitCoachRef = useRef(onRequestExitCoach);
+  useEffect(() => {
+    onRequestEnterCoachRef.current = onRequestEnterCoach;
+    onRequestExitCoachRef.current = onRequestExitCoach;
+  }, [onRequestEnterCoach, onRequestExitCoach]);
+
+  const prevInternalTabRef = useRef<LearnPrimaryTab>(activeTab);
+  useEffect(() => {
+    const prev = prevInternalTabRef.current;
+    prevInternalTabRef.current = activeTab;
+    if (!isActiveView) return;
+    if (onNixCoachActiveChange) {
+      onNixCoachActiveChange(activeTab === 'coach');
+    }
+    if (activeTab === 'coach' && prev !== 'coach' && onRequestEnterCoachRef.current) {
+      onRequestEnterCoachRef.current();
+    }
+  }, [activeTab, isActiveView, onNixCoachActiveChange]);
 
   useEffect(() => {
-    if (!onMobileShellStateChange) return;
+    if (!onMobileShellStateChange || !isActiveView) return;
     const deepViewMap: Partial<Record<LearnPrimaryTab, { title: string; hideBottomNav: boolean; hideUtilityActions: boolean }>> = {
-      coach: { title: 'AI Teacher', hideBottomNav: true, hideUtilityActions: true },
+      coach: { title: 'Nix AI Coach', hideBottomNav: true, hideUtilityActions: true },
       academy: { title: 'English Academy', hideBottomNav: false, hideUtilityActions: false },
       vocabulary: { title: 'Vocabulary Builder', hideBottomNav: false, hideUtilityActions: false },
     };
@@ -287,14 +394,19 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
         onBack: () => {
           setShowHistoryDrawer(false);
           setShowCoachSettingsDrawer(false);
-          setActiveTab('home');
+          setNixMobileSidebarOpen(false);
+          if (activeTab === 'coach' && onRequestExitCoachRef.current) {
+            onRequestExitCoachRef.current();
+          } else {
+            setActiveTab('home');
+          }
         },
       });
     } else {
       onMobileShellStateChange(null);
     }
     return () => onMobileShellStateChange(null);
-  }, [activeTab, onMobileShellStateChange]);
+  }, [activeTab, isActiveView, onMobileShellStateChange]);
   const [academyDestination, setAcademyDestination] = useState<AcademyDestinationId | 'overview'>('overview');
   const [academyInitialTopicId, setAcademyInitialTopicId] = useState<string | null>(null);
   const [academySkillTopicId, setAcademySkillTopicId] = useState<string | null>(null);
@@ -404,9 +516,26 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
   activeConversationIdRef.current = activeConversationId;
   const [activeScenario, setActiveScenario] = useState<TutorScenario | null>(null);
   const [learnerAnalytics, setLearnerAnalytics] = useState<LearnerAnalyticsData | null>(null);
-  const [robotPersonality, setRobotPersonality] = useState<RobotPersonality>('enthusiastic');
+  const [coachPersonality, setCoachPersonality] = useState<CoachPersonalityId>(() =>
+    normalizeCoachPersonality(userProfile?.coachPersonality || currentUser?.coachPersonality || 'teacher')
+  );
+  const [defaultTeachingPreference, setDefaultTeachingPreference] = useState<DefaultTeachingPreference>(() =>
+    normalizeDefaultTeachingPreference(
+      userProfile?.defaultTeachingPreference || currentUser?.defaultTeachingPreference || 'smart_auto'
+    )
+  );
+  const [robotPersonality, setRobotPersonality] = useState<RobotPersonality>(() =>
+    toRobotVisualPersonality(userProfile?.coachPersonality || currentUser?.coachPersonality || 'teacher')
+  );
+  const [pendingPrefSuggestion, setPendingPrefSuggestion] = useState<{
+    learningLanguage?: string;
+    explanationLanguage?: string;
+    reason: string;
+  } | null>(null);
   const [robotState, setRobotState] = useState<RobotState>('idle');
   const [robotBubble, setRobotBubble] = useState<string | null>(null);
+  const [showNixIntroPopover, setShowNixIntroPopover] = useState(false);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [coachMemory, setCoachMemory] = useState<CoachMemoryProfile | null>(null);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
@@ -522,16 +651,31 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
     let sessionId: string | null = null;
     let timer: ReturnType<typeof setInterval> | null = null;
     let cancelled = false;
+    let heartbeatUnavailable = false;
 
     const startForegroundSession = async () => {
-      if (cancelled || document.visibilityState !== 'visible' || sessionId) return;
+      if (cancelled || heartbeatUnavailable || document.visibilityState !== 'visible' || sessionId) return;
       const newId = `learn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       sessionId = newId;
-      await sendActivityHeartbeat('start', newId, 'learning').catch(() => {});
+      const startRes = await sendActivityHeartbeat('start', newId, 'learning').catch(() => null);
+      if (startRes?.unavailable) {
+        heartbeatUnavailable = true;
+        sessionId = null;
+        return;
+      }
       if (cancelled) return;
       timer = setInterval(() => {
-        if (document.visibilityState === 'visible' && sessionId) {
-          void sendActivityHeartbeat('heartbeat', sessionId, 'learning');
+        if (document.visibilityState === 'visible' && sessionId && !heartbeatUnavailable) {
+          void sendActivityHeartbeat('heartbeat', sessionId, 'learning').then(res => {
+            if (res?.unavailable) {
+              heartbeatUnavailable = true;
+              if (timer) {
+                clearInterval(timer);
+                timer = null;
+              }
+              sessionId = null;
+            }
+          });
         }
       }, 60_000);
     };
@@ -544,7 +688,9 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
       if (sessionId) {
         const sid = sessionId;
         sessionId = null;
-        void sendActivityHeartbeat('stop', sid, 'learning');
+        if (!heartbeatUnavailable) {
+          void sendActivityHeartbeat('stop', sid, 'learning');
+        }
       }
     };
 
@@ -632,7 +778,16 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
         setMemoryUnavailable(false);
         if (mem) {
           setCoachMemory(mem);
-          if (mem.personality) setRobotPersonality(mem.personality);
+          if (mem.personality) {
+            const normP = normalizeCoachPersonality(mem.personality);
+            setCoachPersonality(normP);
+            setRobotPersonality(toRobotVisualPersonality(normP));
+          }
+          if (mem.defaultTeachingPreference) {
+            setDefaultTeachingPreference(
+              normalizeDefaultTeachingPreference(mem.defaultTeachingPreference)
+            );
+          }
           if (mem.currentLevel) {
             setCoachLevel(normalizeLearnLevel(mem.currentLevel, coachLanguageRef.current));
           }
@@ -656,7 +811,11 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
           setActiveConversationId(matching.id);
           setCoachLevel(normalizeLearnLevel(matching.level, matching.targetLanguage));
           setCoachTopic(matching.topic || 'Everyday conversation');
-          if (matching.personality) setRobotPersonality(matching.personality);
+          if (matching.personality) {
+            const normP = normalizeCoachPersonality(matching.personality);
+            setCoachPersonality(normP);
+            setRobotPersonality(toRobotVisualPersonality(normP));
+          }
           if (matching.sessionContext) {
             const normCtx = normalizeCoachSessionContext(matching.sessionContext);
             setSessionContext(normCtx);
@@ -984,6 +1143,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
     setStreamingReply('');
     setSessionSummary(null);
     setSessionActive(true);
+    setNixCoachView('chat');
     setActiveTab('coach');
 
     triggerRobotEmotion('speaking', `Starting "${scenario.title}" as ${scenario.role}.`, 4000);
@@ -1011,8 +1171,10 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
           targetLanguage: coachLanguage,
           level: coachLevel,
           topic: scenarioTopic,
-          nativeLanguage,
-          coachPersonality: robotPersonality,
+          nativeLanguage: effectiveExplanationLang.name,
+          explanationLanguage: effectiveExplanationLang.name,
+          coachPersonality,
+          defaultTeachingPreference,
           learnGoals: coachMemory?.learnGoals || userProfile?.learnGoals || [],
           companionMemory: coachMemory,
           scenario: {
@@ -1167,7 +1329,11 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
     setCoachLanguage(conv.targetLanguage);
     setCoachLevel(normalizeLearnLevel(conv.level, conv.targetLanguage));
     setCoachTopic(conv.topic);
-    if (conv.personality) setRobotPersonality(conv.personality);
+    if (conv.personality) {
+      const normP = normalizeCoachPersonality(conv.personality);
+      setCoachPersonality(normP);
+      setRobotPersonality(toRobotVisualPersonality(normP));
+    }
     if (conv.sessionContext) {
       const normCtx = normalizeCoachSessionContext(conv.sessionContext);
       setSessionContext(normCtx);
@@ -1256,17 +1422,61 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
     }
   };
 
-  const handleSelectPersonality = async (p: RobotPersonality) => {
-    setRobotPersonality(p);
-    if (userId && userId !== 'user_current') {
-      saveCoachMemory(userId, { personality: p }).catch(() => {});
+  const handleSelectCoachPersonality = async (next: CoachPersonalityId) => {
+    const visual = toRobotVisualPersonality(next);
+    setCoachPersonality(next);
+    setRobotPersonality(visual);
+    if (updateProfileData) {
+      updateProfileData({ coachPersonality: next }).catch(() => {});
     }
-    const vibes = {
-      enthusiastic: 'Energized and ready to celebrate every step!',
-      calm: 'Calm pacing and clear guidance. Let us practice together.',
+    if (userId && userId !== 'user_current') {
+      saveCoachMemory(userId, { personality: next }).catch(() => {});
+      updateUserProfile(userId, { coachPersonality: next }).catch(() => {});
+    }
+    const vibes: Record<CoachPersonalityId, string> = {
+      teacher: 'Structured, patient guidance ready when you are.',
+      friendly: 'Relaxed, warm, and ready to practice together!',
+      motivational: 'Focused on your goals — let us build momentum!',
+      direct: 'Crisp, clear feedback with zero extra fluff.',
       playful: 'Learning should feel engaging and enjoyable!',
     };
-    triggerRobotEmotion('speaking', vibes[p], 3000);
+    triggerRobotEmotion('speaking', vibes[next], 3000);
+  };
+
+  const handleSelectDefaultTeachingPreference = async (next: DefaultTeachingPreference) => {
+    setDefaultTeachingPreference(next);
+    if (updateProfileData) {
+      updateProfileData({ defaultTeachingPreference: next }).catch(() => {});
+    }
+    if (userId && userId !== 'user_current') {
+      saveCoachMemory(userId, { defaultTeachingPreference: next }).catch(() => {});
+      updateUserProfile(userId, { defaultTeachingPreference: next }).catch(() => {});
+    }
+  };
+
+  const handleChangeExplanationLanguage = async (rawLang: string) => {
+    const resolved = resolveSupportedLanguage(rawLang);
+    const nextName = resolved?.name || rawLang;
+    const nextCode = resolved?.code || getLanguageCode(nextName);
+    setNativeLanguage(nextName);
+    setNativeLanguageCode(nextCode);
+    const patch = {
+      explanationLanguage: nextName,
+      explanationLanguageCode: nextCode,
+      preferredTranslationLanguage: nextName,
+      preferredTranslationLanguageCode: nextCode,
+    };
+    if (updateProfileData) {
+      await updateProfileData(patch).catch(() => {});
+    }
+    if (userId && userId !== 'user_current') {
+      await updateUserProfile(userId, patch).catch(() => {});
+      saveCoachMemory(userId, { preferredExplanationLanguage: nextName }).catch(() => {});
+    }
+  };
+
+  const handleSelectPersonality = async (p: RobotPersonality) => {
+    await handleSelectCoachPersonality(normalizeCoachPersonality(p));
   };
 
   // Memory CRUD handlers
@@ -1368,21 +1578,31 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
           setCoachInput(transcript.trim());
         }
       };
-      recognition.onerror = () => {
+      recognition.onerror = (event: any) => {
+        recognitionRef.current = null;
         setIsListeningVoice(false);
-        setRobotState('idle');
+        setRobotState(prev => (prev === 'listening' ? 'idle' : prev));
+        setRobotBubble(prev => (prev === 'Listening...' ? null : prev));
+        const feedback = getVoiceRecognitionErrorFeedback(event?.error);
+        if (feedback.shouldNotify) {
+          showLearnToast(feedback.message, feedback.severity);
+        }
       };
       recognition.onend = () => {
         setIsListeningVoice(false);
         setRobotState(prev => (prev === 'listening' ? 'idle' : prev));
+        setRobotBubble(prev => (prev === 'Listening...' ? null : prev));
         recognitionRef.current = null;
       };
 
       recognitionRef.current = recognition;
       recognition.start();
     } catch {
+      recognitionRef.current = null;
       setIsListeningVoice(false);
-      showLearnToast('Could not access microphone for voice input.', 'error');
+      setRobotState(prev => (prev === 'listening' ? 'idle' : prev));
+      setRobotBubble(prev => (prev === 'Listening...' ? null : prev));
+      showLearnToast('Could not access microphone for voice input. Allow microphone permission or type your message instead.', 'error');
     }
   };
 
@@ -1402,7 +1622,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
     setRobotBubble('Response stopped.');
   };
 
-  const handleCoachInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleCoachInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     setCoachInput(e.target.value);
     if (robotState !== 'listening' && robotState !== 'thinking') {
       setRobotState('listening');
@@ -1530,8 +1750,10 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
           targetLanguage: coachLanguage,
           level: coachLevel,
           topic: coachTopic,
-          nativeLanguage,
-          coachPersonality: robotPersonality,
+          nativeLanguage: effectiveExplanationLang.name,
+          explanationLanguage: effectiveExplanationLang.name,
+          coachPersonality,
+          defaultTeachingPreference,
           knownMistakes: (coachMemory?.frequentMistakes || []).slice(0, 6),
           savedVocabulary: vocabulary.slice(0, 8).map(v => ({
             word: v.wordOrPhrase,
@@ -1620,6 +1842,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
           pendingExercise: res.data.practiceExercise || null,
         });
         setSessionContext(nextSessionCtx);
+        setPendingPrefSuggestion(res.data.preferenceSuggestion || null);
         setStreamingReply('');
         setAiStatusNotice(null);
         setIsCoachThinking(false);
@@ -2186,6 +2409,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
 
   const handleAskCoachFromExamPrep = (promptText: string, ctx: ExamTeacherContext) => {
     setExamCoachContext(ctx);
+    setNixCoachView('chat');
     setActiveTab('coach');
     handleSendCoachMessage(promptText, false, ctx);
   };
@@ -2467,10 +2691,25 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
     ? coachMemory.learnGoals
     : userProfile?.learnGoals || [];
 
-  const levelOptions =
-    coachLanguage.toLowerCase() === 'japanese'
-      ? ['JLPT N5', 'JLPT N4', 'JLPT N3', 'JLPT N2', 'JLPT N1'].map(l => ({ value: l, label: l }))
-      : LEARN_LEVEL_OPTIONS;
+  const levelOptions = React.useMemo(() => {
+    const base =
+      coachLanguage.toLowerCase() === 'japanese'
+        ? ['JLPT N5', 'JLPT N4', 'JLPT N3', 'JLPT N2', 'JLPT N1'].map(l => ({ value: l, label: l }))
+        : LEARN_LEVEL_OPTIONS;
+    if (coachLevel && !base.some(o => o.value === coachLevel)) {
+      return [{ value: coachLevel, label: formatLevelLabel(coachLevel) }, ...base];
+    }
+    return base;
+  }, [coachLanguage, coachLevel]);
+
+  // Auto-resize NixCoach composer textarea smoothly so multi-line text never clips
+  useEffect(() => {
+    const el = coachTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 40), 128);
+    el.style.height = `${nextHeight}px`;
+  }, [coachInput, activeTab, nixCoachView]);
 
   const [leaderboardItems, setLeaderboardItems] = useState<WeeklyLeaderboardItem[]>([]);
   const [loadingLeaderboard, setLoadingLeaderboard] = useState(false);
@@ -2531,19 +2770,23 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
 
   return (
     <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-[#F8FAFC] dark:bg-[#100D2B]">
-      {/* Compact Single-Header with 4 Core Destinations + Persistent AI Teacher Access (on mobile deep sub-screens, primary tabs hide so MobileTopBar Back is clean) */}
+      {/* Unified Learn Section Header (hidden inside dedicated NixCoach workspace) */}
       <div
-        className={`shrink-0 bg-white dark:bg-[#18143F] border-b border-slate-200 dark:border-[#2B2363] px-3 sm:px-6 lg:px-8 py-2.5 ${
-          activeTab === 'academy' || activeTab === 'vocabulary' ? 'hidden md:block' : 'block'
+        className={`shrink-0 bg-white dark:bg-[#161238] border-b border-slate-200/80 dark:border-[#2A225E] px-3 sm:px-6 lg:px-8 ${
+          activeTab === 'coach'
+            ? 'hidden'
+            : activeTab === 'academy' || activeTab === 'vocabulary'
+            ? 'hidden md:block'
+            : 'block'
         }`}
       >
-        <div className="max-w-5xl mx-auto w-full flex flex-wrap items-center justify-between gap-2.5">
+        <div className="max-w-6xl mx-auto w-full min-h-[60px] py-2 flex items-center justify-between gap-3">
           {/* Primary Learn Destinations */}
           <nav
             aria-label="Learn sections"
             className={`${
               isDeepLearnMobileView ? 'hidden md:flex' : 'flex'
-            } min-w-0 max-w-full items-center gap-1 bg-slate-100 dark:bg-[#130F35] p-1 rounded-xl overflow-x-auto no-scrollbar`}
+            } min-w-0 max-w-full items-center gap-0.5 bg-slate-100/90 dark:bg-[#0E0B26] p-1 rounded-lg overflow-x-auto no-scrollbar`}
           >
             {primaryTabs.map(tab => {
               const Icon = tab.icon;
@@ -2563,111 +2806,57 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
                     setShowHistoryDrawer(false);
                     setShowCoachSettingsDrawer(false);
                   }}
-                  className={`min-h-[44px] px-3 sm:px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7655F6] focus-visible:ring-offset-1 ${
+                  className={`h-9 px-3 rounded-md text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7655F6] ${
                     isActive
-                      ? 'bg-[#7655F6] text-white shadow-xs'
-                      : 'text-[#25213D] dark:text-slate-300 hover:bg-white/80 dark:hover:bg-[#1D184D] dark:hover:text-white'
+                      ? 'bg-white dark:bg-[#1D1847] text-[#1F1B35] dark:text-white shadow-xs font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-[#1F1B35] dark:hover:text-white'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" strokeWidth={2} />
+                  <Icon
+                    className={`w-[15px] h-[15px] shrink-0 ${
+                      isActive ? 'text-[#7655F6] dark:text-[#b8a5ff]' : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                    strokeWidth={isActive ? 2.2 : 1.9}
+                  />
                   <span>{tab.label}</span>
                 </button>
               );
             })}
           </nav>
 
-          {/* Persistent AI Teacher Action & Sub-Tab Context Controls */}
-          <div className={`flex items-center gap-2 shrink-0 ${activeTab === 'coach' ? 'w-full md:w-auto justify-end' : ''}`}>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('coach');
-                setShowHistoryDrawer(false);
-                setShowCoachSettingsDrawer(false);
-              }}
-              aria-current={activeTab === 'coach' ? 'page' : undefined}
-              className={`${
-                isDeepLearnMobileView ? 'hidden md:inline-flex' : 'inline-flex'
-              } min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold items-center gap-1.5 whitespace-nowrap border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7655F6] focus-visible:ring-offset-1 ${
-                activeTab === 'coach'
-                  ? 'bg-[#25213D] dark:bg-[#7655F6] text-white border-transparent shadow-xs'
-                  : 'bg-[#F5F3FF] dark:bg-[#221B54] border-[#7655F6]/30 text-[#5B3BD6] dark:text-[#C4B5FD] hover:border-[#7655F6]'
-              }`}
-            >
-              <Sparkles className="w-4 h-4 shrink-0" strokeWidth={2} />
-              <span>AI Teacher</span>
-            </button>
-
+          {/* Right Action Cluster: AI Teacher + Language Context */}
+          <div className={`flex items-center gap-2 shrink-0 ${isDeepLearnMobileView ? 'hidden md:flex' : 'flex'}`}>
             {activeTab !== 'home' && (
               <button
                 type="button"
                 onClick={() => setShowLanguageSettings(true)}
                 aria-label="Language and level settings"
-                className="hidden md:inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-[#130F35] border border-slate-200/80 dark:border-[#2B2363] text-slate-700 dark:text-slate-200 hover:border-[#7655F6]/50 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7655F6]"
+                className="hidden lg:inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-[12.5px] font-medium bg-transparent border border-slate-200 dark:border-[#2A225E] text-slate-600 dark:text-slate-300 hover:border-[#7655F6]/50 hover:text-[#1F1B35] dark:hover:text-white cursor-pointer whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7655F6]"
               >
                 <span>{coachLanguage}</span>
-                <span aria-hidden="true">·</span>
-                <span className="text-[#7655F6] dark:text-[#b8a5ff]">{formatLevelLabel(coachLevel)}</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span className="font-semibold text-[#7655F6] dark:text-[#b8a5ff]">{formatLevelLabel(coachLevel)}</span>
               </button>
             )}
 
-            {activeTab === 'coach' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setShowDailyPlanModal(true)}
-                  aria-label="Personal Study Plan"
-                  className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-w-[44px] min-h-[44px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer bg-slate-100 dark:bg-[#130F35] text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-[#2B2363] hover:border-[#7655F6]/50 whitespace-nowrap"
-                >
-                  <Calendar className="w-4 h-4 text-[#7655F6] shrink-0" />
-                  <span className="hidden lg:inline">Study Plan</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowMemoryModal(true)}
-                  aria-label="Personal AI Memory"
-                  className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-w-[44px] min-h-[44px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer bg-slate-100 dark:bg-[#130F35] text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-[#2B2363] hover:border-[#7655F6]/50"
-                >
-                  <Brain className="w-4 h-4 text-[#7655F6] shrink-0" />
-                  <span className="hidden lg:inline">Memory</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowCoachSettingsDrawer(prev => !prev);
-                    setShowHistoryDrawer(false);
-                  }}
-                  aria-label="Coach Setup"
-                  className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-w-[44px] min-h-[44px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                    showCoachSettingsDrawer
-                      ? 'bg-[#7655F6] text-white border-[#7655F6]'
-                      : 'bg-slate-100 dark:bg-[#130F35] text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-[#2B2363] hover:border-[#7655F6]/50'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-4 h-4 shrink-0" />
-                  <span className="hidden lg:inline">Setup</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowHistoryDrawer(prev => !prev);
-                    setShowCoachSettingsDrawer(false);
-                  }}
-                  aria-label="Conversation History"
-                  className={`inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 min-w-[44px] min-h-[44px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                    showHistoryDrawer
-                      ? 'bg-[#7655F6] text-white border-[#7655F6]'
-                      : 'bg-slate-100 dark:bg-[#130F35] text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-[#2B2363] hover:border-[#7655F6]/50'
-                  }`}
-                >
-                  <History className="w-4 h-4 shrink-0" />
-                  <span className="tabular-nums">{conversations.length}</span>
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                setNixCoachView('chat');
+                setActiveTab('coach');
+                setShowHistoryDrawer(false);
+                setShowCoachSettingsDrawer(false);
+              }}
+              aria-current={activeTab === 'coach' ? 'page' : undefined}
+              className={`h-9 px-3.5 rounded-lg text-[13px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7551E8] ${
+                activeTab === 'coach'
+                  ? 'bg-[#7551E8] text-white border-[#7551E8]'
+                  : 'bg-[#7551E8]/10 dark:bg-[#7551E8]/18 border-[#7551E8]/25 text-[#5B36D6] dark:text-[#C8B9FF] hover:bg-[#7551E8]/15'
+              }`}
+            >
+              <Sparkles className="w-[15px] h-[15px] shrink-0" strokeWidth={2} />
+              <span>Nix AI Coach</span>
+            </button>
           </div>
         </div>
       </div>
@@ -2716,55 +2905,13 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Explanation Language
+              Explanation &amp; Translation Language
             </label>
             <select
-              value={nativeLanguage}
+              aria-label="Explanation and Translation Language"
+              value={effectiveExplanationLang.name}
               onChange={async e => {
-                const newLang = e.target.value;
-                const newCode = getLanguageCode(newLang);
-                setNativeLanguage(newLang);
-                setNativeLanguageCode(newCode);
-                if (updateProfileData) {
-                  await updateProfileData({ nativeLanguages: [newLang], nativeLanguageCode: newCode }).catch(() => {});
-                }
-                if (userId && userId !== 'user_current') {
-                  await updateUserProfile(userId, { nativeLanguages: [newLang], nativeLanguageCode: newCode }).catch(() => {});
-                }
-              }}
-              className="w-full min-h-[44px] px-3.5 py-2 text-sm rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:border-[#7958F5] focus:outline-none"
-            >
-              {LANGUAGES.map(l => (
-                <option key={l.id} value={l.name}>
-                  {l.flag} {l.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Preferred Translation Language
-            </label>
-            <select
-              aria-label="Preferred Translation Language"
-              value={resolveEffectiveTranslationLanguage(userProfile || currentUser).name}
-              onChange={async e => {
-                const resolved = resolveSupportedLanguage(e.target.value);
-                const nextName = resolved?.name || e.target.value;
-                const nextCode = resolved?.code || getLanguageCode(nextName);
-                if (updateProfileData) {
-                  await updateProfileData({
-                    preferredTranslationLanguage: nextName,
-                    preferredTranslationLanguageCode: nextCode,
-                  }).catch(() => {});
-                }
-                if (userId && userId !== 'user_current') {
-                  await updateUserProfile(userId, {
-                    preferredTranslationLanguage: nextName,
-                    preferredTranslationLanguageCode: nextCode,
-                  }).catch(() => {});
-                }
+                await handleChangeExplanationLanguage(e.target.value);
               }}
               className="w-full min-h-[44px] px-3.5 py-2 text-sm rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:border-[#7958F5] focus:outline-none"
             >
@@ -2775,7 +2922,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
               ))}
             </select>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-              Used for translating chats and room messages without changing your learning language.
+              Used for NixCoach explanations and translating messages in Chats and Voice Rooms — separate from your learning language.
             </p>
           </div>
 
@@ -2821,6 +2968,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
           onOpenLanguageSettings={() => setShowLanguageSettings(true)}
           onAskAITeacher={promptText => {
             setExamCoachContext(null);
+            setNixCoachView('chat');
             setActiveTab('coach');
             if (promptText) {
               handleSendCoachMessage(promptText);
@@ -2862,525 +3010,921 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
       {/* ==================================================== */}
       {/* TAB 1: AI COACH                                      */}
       {/* ==================================================== */}
-      {activeTab === 'coach' && (
-        <div className="flex-1 min-h-0 flex flex-col max-w-6xl mx-auto w-full px-2.5 sm:px-6 lg:px-8 py-2 sm:py-4 gap-2.5 overflow-hidden">
-          {examCoachContext && (
-            <div className="shrink-0 p-3 rounded-2xl bg-[#7958F5]/10 border border-[#7958F5]/30 text-xs flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <span className="font-bold text-[#7958F5] dark:text-[#b8a5ff]">
-                  Exam Coaching Mode: {examCoachContext.trackTitle}
-                </span>
-                {examCoachContext.taskTitle && (
-                  <span className="text-slate-700 dark:text-slate-200">
-                    {' '}· {examCoachContext.taskTitle}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInitialExamTrackId(examCoachContext.trackId);
-                    setActiveTab('exam_prep');
+      {activeTab === 'coach' && (() => {
+        const activeModeMeta =
+          NIX_COACH_MODE_ITEMS.find(m => m.id === teachingMode) || NIX_COACH_MODE_ITEMS[0];
+        const ActiveModeIcon = activeModeMeta.icon;
+        const memoryTotalCount =
+          (coachMemory?.learningGoals?.length || 0) +
+          (coachMemory?.approvedPreferences?.length || 0) +
+          (coachMemory?.answeredFacts?.length || 0) +
+          (coachMemory?.frequentMistakes?.length || 0) +
+          (coachMemory?.studiedTopics?.length || 0) +
+          (coachMemory?.masteredConcepts?.length || 0);
+        const todayActivity =
+          genuineProgress.dailyActivity7d[genuineProgress.dailyActivity7d.length - 1];
+        const todayMinutesCount = todayActivity?.minutes ?? 0;
+        const currentStreakDays = Math.max(
+          genuineProgress.activeStreakDays,
+          typeof currentUser?.streakDays === 'number' ? currentUser.streakDays : 0
+        );
+        const canSaveActiveSession =
+          Boolean(activeScenario) || (sessionActive && coachMessages.some(m => m.role === 'user'));
+
+        const viewTitleMap: Record<NixCoachView, string> = {
+          dashboard: 'Nix AI Coach',
+          chat: 'Chat',
+          courses: 'Courses',
+          study_plan: 'Study Plan',
+          my_chats: 'My Chats',
+          saved_items: 'Saved Items',
+          progress: 'My Progress',
+          exam_prep: 'Exam Preparation',
+          assessments: 'Tests & Assessments',
+          settings: 'Coach Settings',
+          help: 'Help & Support',
+        };
+
+        const handleSelectNixMode = (mode: TeachingModeId) => {
+          handleSelectTeachingMode(mode);
+          setNixCoachView('chat');
+        };
+
+        const handleSaveCurrentNixSession = () => {
+          if (activeScenario) {
+            handleEndScenarioReview();
+          } else {
+            handleEndCoachSession();
+          }
+        };
+
+        const handleExitNixCoach = () => {
+          setNixMobileSidebarOpen(false);
+          setShowHistoryDrawer(false);
+          setShowCoachSettingsDrawer(false);
+          if (onRequestExitCoach) {
+            onRequestExitCoach();
+          } else {
+            setActiveTab('home');
+          }
+        };
+
+        const handleSelectNixView = (view: NixCoachView) => {
+          if (view === 'assessments') {
+            setPracticeInitialMode('hub');
+            setPracticeInitialCategory('all');
+          }
+          setNixCoachView(view);
+        };
+
+        const studyObjectives: string[] =
+          activeGoals.length > 0
+            ? activeGoals.slice(0, 3)
+            : (latestDailyPlan?.activities || [])
+                .filter(a => a.status !== 'completed')
+                .slice(0, 3)
+                .map(a => a.title);
+
+        const weakTopicFirst = adaptiveSnapshot.weakTopics[0];
+        const grammarFocusTitle =
+          weakTopicFirst?.topicTitle || learnerAnalytics?.weakGrammarTopics?.[0] || null;
+        const grammarFocusMeta = weakTopicFirst
+          ? `${weakTopicFirst.accuracyPercent}% accuracy`
+          : null;
+
+        const nextPendingPlanActivity = (latestDailyPlan?.activities || []).find(
+          a => a.status !== 'completed'
+        );
+        const suggestedExercises: Array<{
+          id: string;
+          label: string;
+          meta?: string;
+          onClick: () => void;
+        }> = [
+          ...(nextPendingPlanActivity
+            ? [
+                {
+                  id: 'next_plan',
+                  label: nextPendingPlanActivity.title,
+                  meta: `${nextPendingPlanActivity.estimatedMinutes} min`,
+                  onClick: () => handleNavigateCoachAction(nextPendingPlanActivity),
+                },
+              ]
+            : []),
+          {
+            id: 'practice_mode',
+            label: 'Practice Mode',
+            meta: 'Exercises',
+            onClick: () => handleSelectNixMode('practice'),
+          },
+          {
+            id: 'vocab_quiz',
+            label: 'Vocabulary Review',
+            meta:
+              unifiedDashboard.overall.vocabDueCount > 0
+                ? `${unifiedDashboard.overall.vocabDueCount} due`
+                : 'Quiz',
+            onClick: () => {
+              setPracticeInitialMode('vocab_quiz');
+              setNixCoachView('assessments');
+            },
+          },
+          {
+            id: 'assessments',
+            label: 'Tests & Assessments',
+            meta: 'Drills',
+            onClick: () => {
+              setPracticeInitialMode('drills');
+              setPracticeInitialCategory('all');
+              setNixCoachView('assessments');
+            },
+          },
+        ].slice(0, 3);
+
+        return (
+          <div className="flex-1 min-h-0 flex h-full w-full overflow-hidden bg-[#F7F6FC] dark:bg-[#0D0A24]">
+            {/* Dedicated Collapsible NixCoach Left Sidebar */}
+            <NixCoachSidebar
+              activeView={nixCoachView}
+              activeMode={teachingMode}
+              collapsed={nixSidebarCollapsed}
+              mobileOpen={nixMobileSidebarOpen}
+              chatsCount={conversations.length}
+              memoryCount={memoryTotalCount}
+              onToggleCollapse={() => setNixSidebarCollapsed(prev => !prev)}
+              onCloseMobile={() => setNixMobileSidebarOpen(false)}
+              onSelectView={handleSelectNixView}
+              onSelectMode={handleSelectNixMode}
+              onNewChat={() => {
+                handleStartNewConversation();
+                setNixCoachView('chat');
+              }}
+              onOpenLanguageAndLevel={() => setShowLanguageSettings(true)}
+              onExitNixCoach={handleExitNixCoach}
+            />
+
+            {/* Center Column: Minimal Top Bar + Active View */}
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+              <NixCoachTopBar
+                currentUser={userProfile || currentUser}
+                pageTitle={viewTitleMap[nixCoachView]}
+                showInlineBrand={nixSidebarCollapsed}
+                targetLanguage={coachLanguage}
+                level={coachLevel}
+                levelOptions={levelOptions}
+                studyPanelOpen={nixStudyPanelOpen}
+                unreadNotificationsCount={unreadNotificationsCount}
+                shouldShakeBell={shouldShakeBell}
+                onBack={handleExitNixCoach}
+                onOpenMobileMenu={() => setNixMobileSidebarOpen(true)}
+                onToggleStudyPanel={() => setNixStudyPanelOpen(prev => !prev)}
+                onChangeLanguage={handleUpdateTargetLanguage}
+                onChangeLevel={handleLevelChange}
+                onOpenNotifications={onOpenNotifications}
+                onOpenProfile={onOpenProfile}
+              />
+
+              {/* DASHBOARD VIEW */}
+              {nixCoachView === 'dashboard' && (
+                <NixCoachDashboardView
+                  displayName={userProfile?.displayName || currentUser?.displayName}
+                  targetLanguage={coachLanguage}
+                  explanationLanguage={effectiveExplanationLang.name}
+                  levelLabel={formatLevelLabel(coachLevel)}
+                  activeMode={teachingMode}
+                  activeGoal={activeGoals[0]}
+                  courseCompletedLessons={academyProgressSummary.totalAcademyCompleted}
+                  courseTotalLessons={academyProgressSummary.totalAcademyItems}
+                  streakDays={currentStreakDays}
+                  todayMinutes={todayMinutesCount}
+                  recentConversations={conversations}
+                  formatLevelLabel={formatLevelLabel}
+                  onStartPrompt={prompt => {
+                    setNixCoachView('chat');
+                    handleSendCoachMessage(prompt);
                   }}
-                  className="min-h-[44px] sm:min-h-[36px] px-2.5 rounded-lg bg-white dark:bg-[#18143F] border border-[#7655F6]/30 text-xs font-semibold text-[#7655F6] dark:text-[#b8a5ff] cursor-pointer"
-                >
-                  Back to Task
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setExamCoachContext(null)}
-                  className="min-h-[44px] sm:min-h-[36px] px-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 cursor-pointer"
-                >
-                  Clear
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Non-blocking Personal Memory Unavailable Banner (Exact Part 13 string) */}
-          {memoryUnavailable && (
-            <div className="shrink-0 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
-                <span>Your conversation can continue, but personal memory is temporarily unavailable.</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMemoryUnavailable(false)}
-                className="min-h-[44px] sm:min-h-[36px] px-2 text-xs font-bold shrink-0 cursor-pointer"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {/* Setup Drawer */}
-          {showCoachSettingsDrawer && (
-            <div className="shrink-0 p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] shadow-lg space-y-3 max-h-[54dvh] overflow-y-auto scroll-touch">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#7958F5]" />
-                  AI Coach Setup
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowCoachSettingsDrawer(false);
-                      setShowLanguageSettings(true);
-                    }}
-                    className="min-h-[44px] text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#7958F5] px-2 cursor-pointer"
-                  >
-                    Languages
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowCoachSettingsDrawer(false)}
-                    className="min-h-[44px] text-xs font-bold text-[#7958F5] px-2 cursor-pointer"
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                    Level ({coachLanguage})
-                  </label>
-                  <select
-                    value={coachLevel}
-                    onChange={e => handleLevelChange(e.target.value)}
-                    className="w-full min-h-[44px] text-xs font-semibold px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white"
-                  >
-                    {levelOptions.map(lvl => (
-                      <option key={lvl.value} value={lvl.value}>
-                        {lvl.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                    Practice Topic
-                  </label>
-                  <select
-                    value={coachTopic}
-                    onChange={e => setCoachTopic(e.target.value)}
-                    className="w-full min-h-[44px] text-xs font-semibold px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white"
-                  >
-                    <option value="Everyday conversation">Everyday Conversation</option>
-                    <option value="Travel & Airport">Travel & Airport</option>
-                    <option value="Cafe & Food Ordering">Café & Food Ordering</option>
-                    <option value="Job Interview">Job Interview & Work</option>
-                    <option value="Cultural Traditions">Cultural Traditions</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                    Coach Style
-                  </label>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['enthusiastic', 'calm', 'playful'] as RobotPersonality[]).map(p => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => handleSelectPersonality(p)}
-                        className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold cursor-pointer ${
-                          robotPersonality === p
-                            ? 'bg-[#7958F5] text-white'
-                            : 'bg-slate-100 dark:bg-[#130F35] text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {p === 'enthusiastic' ? 'Active' : p === 'calm' ? 'Calm' : 'Playful'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="flex-1 min-h-[44px] text-xs"
-                  leftIcon={<Plus className="w-4 h-4" />}
-                  onClick={() => {
-                    handleStartNewConversation();
-                    setShowCoachSettingsDrawer(false);
+                  onOpenView={setNixCoachView}
+                  onResumeConversation={conv => {
+                    handleSelectConversation(conv);
+                    setNixCoachView('chat');
                   }}
-                >
-                  Start New Chat
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="min-h-[44px] text-xs"
-                  leftIcon={<Target className="w-4 h-4" />}
-                  onClick={() => {
-                    setShowCoachSettingsDrawer(false);
-                    setEditingOnboarding(true);
-                  }}
-                >
-                  Update Goals
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {/* Conversation History Drawer with Search */}
-          {showHistoryDrawer && (
-            <div className="shrink-0 p-3 sm:p-4 rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] shadow-lg space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <History className="w-4 h-4 text-[#7958F5]" />
-                  Private Conversation History
-                </h4>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleStartNewConversation();
-                      setShowHistoryDrawer(false);
-                    }}
-                    className="min-h-[44px] sm:min-h-[40px] px-3 rounded-xl bg-[#7655F6]/10 text-[#7655F6] dark:text-[#a085ff] text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>New Chat</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowHistoryDrawer(false)}
-                    className="min-h-[44px] sm:min-h-[40px] px-2 text-slate-500 hover:text-[#7655F6] text-xs font-semibold cursor-pointer"
-                  >
-                    Close
-                  </button>
-                </div>
-              </div>
-
-              {conversations.length > 0 && (
-                <div className="relative">
-                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    value={historySearch}
-                    onChange={e => setHistorySearch(e.target.value)}
-                    placeholder="Search past conversations..."
-                    className="w-full min-h-[40px] pl-9 pr-3 py-1.5 text-xs rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] text-slate-900 dark:text-white focus:outline-none focus:border-[#7958F5]"
-                  />
-                </div>
+                  onOpenIntro={() => setShowNixIntroPopover(true)}
+                />
               )}
 
-              {filteredConversations.length === 0 ? (
-                <p className="text-xs text-slate-400 py-3 text-center">
-                  {conversations.length === 0
-                    ? 'No past conversations yet. Your private chats are saved automatically.'
-                    : 'No conversations match your search.'}
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-48 overflow-y-auto scroll-touch">
-                  {filteredConversations.map(conv => {
-                    const isCurrent = conv.id === activeConversationId;
-                    const isRenaming = renamingConvId === conv.id;
-                    return (
-                      <div
-                        key={conv.id}
-                        onClick={() => {
-                          if (!isRenaming) handleSelectConversation(conv);
-                        }}
-                        className={`p-3 rounded-xl border text-left cursor-pointer transition-all flex items-start justify-between gap-2 ${
-                          isCurrent
-                            ? 'bg-[#7958F5]/10 border-[#7958F5] text-slate-900 dark:text-white'
-                            : 'bg-slate-50 dark:bg-[#130F35] border-slate-200 dark:border-[#2B2363] hover:border-[#7958F5]/50'
-                        }`}
-                      >
-                        <div className="overflow-hidden min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                            <span className="font-bold text-[#7958F5] truncate">{conv.targetLanguage}</span>
-                            <span aria-hidden="true">·</span>
-                            <span className="truncate">{formatLevelLabel(conv.level)}</span>
-                          </div>
-                          {isRenaming ? (
-                            <div className="flex items-center gap-1 mt-1" onClick={e => e.stopPropagation()}>
-                              <input
-                                type="text"
-                                value={renameConvDraft}
-                                onChange={e => setRenameConvDraft(e.target.value)}
-                                onKeyDown={e => {
-                                  if (e.key === 'Enter') handleRenameConversation(conv.id);
-                                  if (e.key === 'Escape') setRenamingConvId(null);
-                                }}
-                                className="w-full px-2 py-1 text-xs rounded-lg bg-white dark:bg-[#18143F] border border-[#7958F5] text-slate-900 dark:text-white focus:outline-none"
-                                autoFocus
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleRenameConversation(conv.id)}
-                                aria-label="Confirm rename"
-                                className="p-1 text-emerald-600 cursor-pointer"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate mt-0.5">
-                              {conv.topic}
-                            </p>
-                          )}
-                          {conv.lastMessageSnippet && !isRenaming && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                              "{conv.lastMessageSnippet}"
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-0.5 shrink-0 -mr-1 -mt-1">
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              setRenamingConvId(conv.id);
-                              setRenameConvDraft(conv.topic || '');
-                            }}
-                            className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center text-slate-400 hover:text-[#7655F6] rounded-lg cursor-pointer"
-                            aria-label="Rename conversation"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              setConfirmDeleteConvId(conv.id);
-                            }}
-                            className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg cursor-pointer"
-                            aria-label="Delete conversation"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Language / Onboarding Confirmation Banner */}
-          {languageBanner && (
-            <div className="shrink-0 p-3 rounded-2xl bg-[#7958F5]/10 border border-[#7958F5]/30 text-xs font-semibold text-[#5b3bd6] dark:text-[#b8a5ff] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Globe2 className="w-4 h-4 shrink-0" />
-                <span>{languageBanner}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLanguageBanner(null)}
-                className="text-xs font-bold hover:underline shrink-0 cursor-pointer"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {/* Session Saved Banner */}
-          {sessionSummary && (
-            <div className="shrink-0 p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span className="truncate">{sessionSummary}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSessionSummary(null)}
-                className="text-emerald-600 hover:underline font-semibold shrink-0 cursor-pointer"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {/* Active Scenario Banner */}
-          {activeScenario && (
-            <div className="shrink-0 p-3 rounded-2xl bg-[#7958F5]/8 border border-[#7958F5]/25 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-[#7958F5] dark:text-[#b8a5ff]">
-                  Roleplay · {activeScenario.role}
-                </div>
-                <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                  {activeScenario.title}
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="min-h-[44px] text-xs"
-                  onClick={() => {
-                    setActiveScenario(null);
-                    setCoachTopic('Everyday conversation');
-                    setActiveTab('practice');
-                  }}
-                >
-                  Practice Hub
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="min-h-[44px] text-xs"
-                  onClick={handleEndScenarioReview}
-                >
-                  End & Save
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {/* Streamlined Full-Width Coach Workspace (compact header, wrapped modes, unobstructed conversation) */}
-          <div className="flex-1 min-h-0 flex flex-col max-w-4xl mx-auto w-full overflow-hidden">
-            {/* Chat Conversation Pane */}
-            <div className="flex-1 min-h-0 h-full rounded-2xl sm:rounded-3xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] shadow-sm flex flex-col overflow-hidden">
-              {/* Compact Chat Header Bar */}
-              <div className="px-3 sm:px-5 py-2.5 border-b border-slate-200 dark:border-[#2B2363] bg-slate-50/70 dark:bg-[#130F35]/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="shrink-0">
-                    <AnimatedNixRobot
-                      state={robotState}
-                      size="xs"
-                      personality={robotPersonality}
-                      interactive={true}
-                      onTap={() => triggerRobotEmotion('speaking', `Ready for ${coachLanguage}!`, 2500)}
+              {/* STUDY PLAN VIEW */}
+              {nixCoachView === 'study_plan' && (
+                <div className="flex-1 min-h-0 overflow-y-auto scroll-touch px-4 sm:px-6 lg:px-8 py-6">
+                  <div className="max-w-4xl mx-auto">
+                    <DailyPlanView
+                      userId={userId}
+                      nativeLanguage={nativeLanguage}
+                      targetLanguage={coachLanguage}
+                      level={coachLevel}
+                      personalContext={personalLearningContext}
+                      savedPlan={latestDailyPlan}
+                      onStartActivity={activity => handleNavigateCoachAction(activity)}
                     />
                   </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                      <span className="truncate">{coachTopic}</span>
-                      <span className="text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">
-                        ({coachMessages.length})
-                      </span>
+                </div>
+              )}
+
+              {/* MY CHATS VIEW (strictly separate from Saved Items / Memory) */}
+              {nixCoachView === 'my_chats' && (
+                <NixCoachMyChatsView
+                  conversations={conversations}
+                  activeConversationId={activeConversationId}
+                  canSaveActiveSession={canSaveActiveSession}
+                  searchQuery={historySearch}
+                  renamingConvId={renamingConvId}
+                  renameDraft={renameConvDraft}
+                  formatLevelLabel={formatLevelLabel}
+                  onSearchChange={setHistorySearch}
+                  onStartNewChat={() => {
+                    handleStartNewConversation();
+                    setNixCoachView('chat');
+                  }}
+                  onSelectConversation={conv => {
+                    handleSelectConversation(conv);
+                    setNixCoachView('chat');
+                  }}
+                  onStartRename={conv => {
+                    setRenamingConvId(conv.id);
+                    setRenameConvDraft(conv.topic || '');
+                  }}
+                  onRenameDraftChange={setRenameConvDraft}
+                  onConfirmRename={handleRenameConversation}
+                  onCancelRename={() => setRenamingConvId(null)}
+                  onRequestDelete={convId => setConfirmDeleteConvId(convId)}
+                  onSaveActiveSession={handleSaveCurrentNixSession}
+                />
+              )}
+
+              {/* SAVED ITEMS (MEMORY) VIEW */}
+              {nixCoachView === 'saved_items' && (
+                <div className="flex-1 min-h-0 overflow-y-auto scroll-touch px-4 sm:px-6 lg:px-8 py-6">
+                  <div className="max-w-3xl mx-auto space-y-5">
+                    <div className="space-y-1">
+                      <h2 className="text-[20px] font-semibold tracking-tight text-[#1B1636] dark:text-white">
+                        Saved Items (Memory)
+                      </h2>
+                      <p className="text-[13.5px] text-slate-500 dark:text-slate-400">
+                        Manage the goals, preferences, context, and focus notes NixCoach remembers across your sessions.
+                      </p>
                     </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {coachLanguage} · {formatLevelLabel(coachLevel)}
-                      {isCoachThinking
-                        ? streamingReply
-                          ? ' · Replying...'
-                          : aiStatusNotice
-                          ? ` · ${aiStatusNotice}`
-                          : ' · Thinking...'
-                        : activeGoals[0]
-                        ? ` · Goal: ${activeGoals[0]}`
-                        : ''}
-                    </p>
+                    <CompanionMemoryPanel
+                      memory={coachMemory}
+                      onAddItem={handleAddMemoryItem}
+                      onEditItem={handleEditMemoryItem}
+                      onDeleteItem={handleDeleteMemoryItem}
+                      onUpdateStyle={handleUpdatePreferredStyle}
+                      onClearAll={handleClearMemory}
+                    />
                   </div>
                 </div>
+              )}
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {coachMessages.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowClearConversationConfirm(true)}
-                      className="min-h-[44px] sm:min-h-[40px] px-2.5 rounded-xl text-slate-500 hover:text-rose-600 text-xs font-semibold cursor-pointer whitespace-nowrap"
-                    >
-                      Clear
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleStartNewConversation()}
-                    className="min-h-[44px] sm:min-h-[40px] px-3 rounded-xl bg-[#7655F6]/10 text-[#7655F6] dark:text-[#b8a5ff] text-xs font-semibold cursor-pointer whitespace-nowrap"
-                  >
-                    + New
-                  </button>
-                  {sessionActive && coachMessages.some(m => m.role === 'user') && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="text-xs min-h-[44px] sm:min-h-[40px] px-3 whitespace-nowrap"
-                      onClick={handleEndCoachSession}
-                    >
-                      Save Session
-                    </Button>
-                  )}
+              {/* MY PROGRESS VIEW */}
+              {nixCoachView === 'progress' && (
+                <div className="flex-1 min-h-0 overflow-y-auto scroll-touch px-4 sm:px-6 lg:px-8 py-6">
+                  <div className="max-w-5xl mx-auto w-full">
+                    <LearnProgressView
+                      metrics={genuineProgress}
+                      targetLanguage={coachLanguage}
+                      level={formatLevelLabel(coachLevel)}
+                      unifiedDashboard={unifiedDashboard}
+                      adaptiveSnapshot={adaptiveSnapshot}
+                      testAttempts={testAttempts}
+                      progressError={progressLoadError}
+                      onRefreshProgress={() => setProgressRefreshNonce(n => n + 1)}
+                      onStartCoach={() => setNixCoachView('chat')}
+                      onOpenPractice={() => {
+                        setPracticeInitialMode('hub');
+                        setNixCoachView('assessments');
+                      }}
+                      onOpenAdaptiveTopic={topicId => {
+                        setAcademyInitialTopicId(topicId);
+                        setAcademyDestination('grammar');
+                        setNixCoachView('courses');
+                      }}
+                      onOpenDrills={() => {
+                        setPracticeInitialMode('drills');
+                        setPracticeInitialCategory('all');
+                        setNixCoachView('assessments');
+                      }}
+                      onOpenDestination={handleOpenDashboardDestination}
+                      onOpenExamPrep={trackId => {
+                        if (trackId) setInitialExamTrackId(trackId);
+                        setNixCoachView('exam_prep');
+                      }}
+                      onOpenQuizHistoryAction={handleOpenQuizHistoryAction}
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* Teaching Modes Bar (horizontal scroll on mobile, wrapped on desktop) */}
-              <div
-                aria-label="Teaching modes"
-                className="px-3 sm:px-5 py-2 border-b border-slate-200/80 dark:border-[#2B2363] bg-white dark:bg-[#18143F] flex items-center sm:flex-wrap gap-1.5 overflow-x-auto no-scrollbar shrink-0"
-              >
-                {TEACHING_MODE_DEFINITIONS.map(modeMeta => {
-                  const isSelected = teachingMode === modeMeta.id;
-                  return (
-                    <button
-                      key={modeMeta.id}
-                      type="button"
-                      title={modeMeta.description}
-                      onClick={() => handleSelectTeachingMode(modeMeta.id)}
-                      className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#7655F6] text-white'
-                          : 'bg-slate-100 dark:bg-[#130F35] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                      }`}
+              {/* SETTINGS VIEW */}
+              {nixCoachView === 'settings' && (
+                <NixCoachSettingsView
+                  targetLanguage={coachLanguage}
+                  explanationLanguage={effectiveExplanationLang.name}
+                  level={coachLevel}
+                  levelOptions={levelOptions}
+                  topic={coachTopic}
+                  coachPersonality={coachPersonality}
+                  defaultTeachingPreference={defaultTeachingPreference}
+                  robotPersonality={robotPersonality}
+                  hasMessages={coachMessages.length > 0}
+                  onChangeLanguage={handleUpdateTargetLanguage}
+                  onChangeExplanationLanguage={handleChangeExplanationLanguage}
+                  onChangeLevel={handleLevelChange}
+                  onChangeTopic={setCoachTopic}
+                  onSelectCoachPersonality={handleSelectCoachPersonality}
+                  onSelectDefaultTeachingPreference={handleSelectDefaultTeachingPreference}
+                  onSelectPersonality={handleSelectPersonality}
+                  onOpenLanguageSettings={() => setShowLanguageSettings(true)}
+                  onUpdateGoals={() => setEditingOnboarding(true)}
+                  onStartNewChat={() => {
+                    handleStartNewConversation();
+                    setNixCoachView('chat');
+                  }}
+                  onClearCurrentChat={() => setShowClearConversationConfirm(true)}
+                />
+              )}
+
+              {/* HELP & SUPPORT VIEW */}
+              {nixCoachView === 'help' && (
+                <NixCoachHelpView
+                  onAskCoach={prompt => {
+                    setNixCoachView('chat');
+                    handleSendCoachMessage(prompt);
+                  }}
+                />
+              )}
+
+              {/* COURSES VIEW (English Academy inside NixCoach) */}
+              {nixCoachView === 'courses' && (
+                <div className="flex-1 min-h-0 overflow-y-auto scroll-touch px-3 sm:px-6 lg:px-8 py-5">
+                  <React.Suspense
+                    fallback={
+                      <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <Loader2 className="w-6 h-6 animate-spin text-[#7551E8]" />
+                        <span>Loading Courses...</span>
+                      </div>
+                    }
+                  >
+                    <EnglishAcademyHub
+                      userId={userId}
+                      selectedLevel={mapLearnLevelToAcademyLevel(coachLevel)}
+                      onChangeLevel={nextAcademyLevel => {
+                        const meta = getAcademyLevelMeta(nextAcademyLevel);
+                        handleLevelChange(meta.legacyLearnLevel);
+                      }}
+                      explanationLanguage={effectiveExplanationLang.name}
+                      explanationLanguageCode={effectiveExplanationLang.code}
+                      nativeLanguageCode={nativeLanguageCode}
+                      onChangeExplanationLanguage={async (langName, langCode) => {
+                        setNativeLanguage(langName);
+                        setNativeLanguageCode(langCode);
+                        const patch = {
+                          preferredTranslationLanguage: langName,
+                          preferredTranslationLanguageCode: langCode,
+                          nativeLanguages: [langName],
+                          nativeLanguageCode: langCode,
+                        };
+                        if (updateProfileData) {
+                          await updateProfileData(patch).catch(() => {});
+                        }
+                        if (userId && userId !== 'user_current') {
+                          await updateUserProfile(userId, patch).catch(() => {});
+                        }
+                      }}
+                      courseProgress={courseProgress}
+                      onProgressRecordUpdated={(docId, record) => {
+                        setCourseProgress(prev => ({
+                          ...prev,
+                          [docId]: {
+                            ...(prev[docId] || {}),
+                            ...record,
+                          },
+                        }));
+                      }}
+                      vocabulary={vocabulary}
+                      testAttempts={testAttempts}
+                      adaptiveSnapshot={adaptiveSnapshot}
+                      unifiedDashboard={unifiedDashboard}
+                      coachMemory={coachMemory}
+                      onVocabularyStateUpdated={setVocabulary}
+                      initialTopicId={academyInitialTopicId}
+                      onClearInitialTopic={() => setAcademyInitialTopicId(null)}
+                      initialSkillTopicId={academySkillTopicId}
+                      onClearInitialSkillTopic={() => setAcademySkillTopicId(null)}
+                      initialThirtyDayId={academyThirtyDayId}
+                      onClearInitialThirtyDay={() => setAcademyThirtyDayId(null)}
+                      onQuickSaveVocabWord={async (word, meaning, example, initialStatus) => {
+                        return await handleQuickSaveVocab({
+                          word,
+                          meaning,
+                          example,
+                          targetLanguage: 'English',
+                          initialStatus,
+                        });
+                      }}
+                      onDeleteVocabWord={async item => {
+                        setConfirmDeleteVocabItem(item);
+                      }}
+                      onEditVocabWord={handleOpenEditVocab}
+                      onOpenAddWordModal={() => {
+                        setEditingVocabItem(null);
+                        setNewWord('');
+                        setNewPartOfSpeech('');
+                        setNewMeaning('');
+                        setNewLang('English');
+                        setNewExample('');
+                        setNewNote('');
+                        setIsAddVocabModalOpen(true);
+                      }}
+                      onOpenCoachWithTopic={(promptText, level) => {
+                        const meta = getAcademyLevelMeta(level);
+                        if (coachLanguage.toLowerCase() === 'english') {
+                          handleLevelChange(meta.legacyLearnLevel);
+                        }
+                        setNixCoachView('chat');
+                        handleSendCoachMessage(promptText);
+                      }}
+                      onOpenVocabularyTab={() => setActiveTab('vocabulary')}
+                      onOpenVocabDueReview={() => {
+                        setPracticeInitialMode('vocab_quiz');
+                        setNixCoachView('assessments');
+                      }}
+                      onOpenWritingEvaluator={(promptTitle, activityType) => {
+                        setInitialWritingPrompt(promptTitle);
+                        setInitialWritingActivityType(activityType);
+                        setPracticeInitialMode('writing');
+                        setNixCoachView('assessments');
+                      }}
+                      onOpenDrillStudio={cat => {
+                        setPracticeInitialCategory(cat || 'all');
+                        setPracticeInitialMode('drills');
+                        setNixCoachView('assessments');
+                      }}
+                      onOpenProgressTab={() => setNixCoachView('progress')}
+                      onOpenExamPrep={trackId => {
+                        if (trackId) setInitialExamTrackId(trackId);
+                        setNixCoachView('exam_prep');
+                      }}
+                      onBackToLearn={() => setNixCoachView('dashboard')}
+                      activeDestination={academyDestination}
+                      onChangeDestination={setAcademyDestination}
+                    />
+                  </React.Suspense>
+                </div>
+              )}
+
+              {/* EXAM PREPARATION VIEW (IELTS & PTE inside NixCoach) */}
+              {nixCoachView === 'exam_prep' && (
+                <div className="flex-1 min-h-0 overflow-y-auto scroll-touch px-3 sm:px-6 lg:px-8 py-5">
+                  <React.Suspense
+                    fallback={
+                      <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <Loader2 className="w-6 h-6 animate-spin text-[#7551E8]" />
+                        <span>Loading Exam Preparation...</span>
+                      </div>
+                    }
+                  >
+                    <ExamPrepHub
+                      userId={userId}
+                      courseProgress={courseProgress}
+                      initialTrackId={initialExamTrackId}
+                      learnerLevel={mapLearnLevelToAcademyLevel(coachLevel)}
+                      explanationLanguage={effectiveExplanationLang.name}
+                      explanationLanguageCode={effectiveExplanationLang.code}
+                      adaptiveSnapshot={adaptiveSnapshot}
+                      testAttempts={testAttempts}
+                      vocabulary={vocabulary}
+                      writingEvaluations={writingEvaluations}
+                      onProgressRecordUpdated={(docId, record) => {
+                        setCourseProgress(prev => ({
+                          ...prev,
+                          [docId]: {
+                            ...(prev[docId] || {}),
+                            ...record,
+                          },
+                        }));
+                      }}
+                      onOpenGrammarTopic={topicId => {
+                        setAcademyInitialTopicId(topicId);
+                        setAcademyDestination('grammar');
+                        setNixCoachView('courses');
+                      }}
+                      onOpenSkillModule={area => {
+                        setAcademyDestination(
+                          area === 'speaking' ||
+                            area === 'writing' ||
+                            area === 'listening' ||
+                            area === 'reading'
+                            ? area
+                            : 'grammar'
+                        );
+                        setNixCoachView('courses');
+                      }}
+                      onOpenDrillStudio={() => {
+                        setPracticeInitialMode('drills');
+                        setPracticeInitialCategory('all');
+                        setNixCoachView('assessments');
+                      }}
+                      onOpenVocabularyReview={() => {
+                        setPracticeInitialMode('vocab_quiz');
+                        setNixCoachView('assessments');
+                      }}
+                      onOpenWritingEvaluator={promptTitle => {
+                        setInitialWritingPrompt(promptTitle);
+                        setPracticeInitialMode('writing');
+                        setNixCoachView('assessments');
+                      }}
+                      onAskCoach={handleAskCoachFromExamPrep}
+                      onBackToAcademy={() => {
+                        setAcademyDestination('overview');
+                        setNixCoachView('courses');
+                      }}
+                    />
+                  </React.Suspense>
+                </div>
+              )}
+
+              {/* TESTS & ASSESSMENTS VIEW (Practice & Quiz Studio inside NixCoach) */}
+              {nixCoachView === 'assessments' && (
+                <div className="flex-1 min-h-0 overflow-y-auto scroll-touch px-3 sm:px-6 lg:px-8 py-5">
+                  <div className="max-w-6xl mx-auto w-full">
+                    <React.Suspense
+                      fallback={
+                        <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <Loader2 className="w-6 h-6 animate-spin text-[#7551E8]" />
+                          <span>Loading Tests &amp; Assessments...</span>
+                        </div>
+                      }
                     >
-                      {modeMeta.shortLabel}
-                    </button>
-                  );
-                })}
-              </div>
+                      <LearnPracticeHub
+                        key={`nix_${practiceInitialMode}_${practiceInitialCategory}_${initialWritingPrompt || ''}_${initialWritingActivityType || ''}`}
+                        initialMode={practiceInitialMode}
+                        initialDrillCategory={practiceInitialCategory}
+                        initialWritingPrompt={initialWritingPrompt}
+                        initialWritingActivityType={initialWritingActivityType}
+                        onClearWritingPrompt={() => {
+                          setInitialWritingPrompt(undefined);
+                          setInitialWritingActivityType(undefined);
+                        }}
+                        userId={userId}
+                        targetLanguage={coachLanguage}
+                        targetLanguageCode={targetLanguageCode}
+                        nativeLanguage={nativeLanguage}
+                        nativeLanguageCode={nativeLanguageCode}
+                        level={coachLevel}
+                        vocabulary={vocabulary}
+                        knownWeaknesses={[
+                          ...(coachMemory?.frequentMistakes || []),
+                          ...(coachMemory?.recentPracticeWeaknesses || []),
+                          ...(learnerAnalytics?.weakGrammarTopics || []),
+                        ]}
+                        learnerAnalytics={learnerAnalytics}
+                        adaptiveSnapshot={adaptiveSnapshot}
+                        testAttempts={testAttempts}
+                        courses={filteredCourses}
+                        courseProgress={courseProgress}
+                        onCourseProgressUpdated={(courseId, lessonId, score) => {
+                          setCourseProgress(prev => ({
+                            ...prev,
+                            [`${courseId}_${lessonId}`]: {
+                              status: 'completed',
+                              completedAt: new Date().toISOString(),
+                              score,
+                            },
+                          }));
+                        }}
+                        onStartRoleplayInCoach={handleStartScenario}
+                        onPracticeToast={showLearnToast}
+                        onOpenAcademyTopic={topicId => {
+                          setAcademyInitialTopicId(topicId);
+                          setAcademyDestination('grammar');
+                          setNixCoachView('courses');
+                        }}
+                        onWritingMistakesCaptured={errors => {
+                          if (!userId || userId === 'user_current' || !errors.length) return;
+                          let nextMem = normalizeCompanionMemory(coachMemory || {}, userId);
+                          for (const errText of errors.slice(0, 4)) {
+                            nextMem = upsertCompanionMemoryItem(nextMem, 'mistake', errText, 'companion');
+                          }
+                          nextMem.recentPracticeWeaknesses = Array.from(
+                            new Set([...errors.slice(0, 4), ...(nextMem.recentPracticeWeaknesses || [])])
+                          ).slice(0, 10);
+                          setCoachMemory(nextMem as CoachMemoryProfile);
+                          saveCoachMemory(userId, nextMem).catch(() => {});
+                        }}
+                      />
+                    </React.Suspense>
+                  </div>
+                </div>
+              )}
 
-              {/* Scrollable Message Stream */}
-              <div className="flex-1 min-h-0 p-3 sm:p-5 overflow-y-auto scroll-touch space-y-3.5 bg-slate-50/40 dark:bg-[#100D2B]/40">
-                {coachMessages.length === 0 && !streamingReply ? (
-                  activeScenario ? (
-                    <div className="min-h-full flex flex-col items-center justify-center text-center p-4 space-y-4">
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                        {activeScenario.title}
-                      </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
-                        {activeScenario.description}
-                      </p>
-                      {!isCoachThinking && (
+              {/* CENTRAL CHAT WORKSPACE */}
+              {nixCoachView === 'chat' && (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  {/* Clean Minimal NixCoach Chat Bar (No mandatory mode selector) */}
+                  <div className="shrink-0 px-3 sm:px-6 py-2.5 bg-white/95 dark:bg-[#141033]/95 border-b border-slate-200/80 dark:border-[#251E54] flex items-center justify-between gap-2 sm:gap-3">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <div className="relative shrink-0">
+                        <select
+                          aria-label="AI Personality"
+                          value={coachPersonality}
+                          onChange={e => handleSelectCoachPersonality(e.target.value as CoachPersonalityId)}
+                          className="appearance-none h-8 pl-2.5 pr-7 max-w-[118px] sm:max-w-none rounded-lg text-[12px] sm:text-[12.5px] font-medium text-[#1B1636] dark:text-slate-100 border border-slate-200 dark:border-[#2B2361] bg-[#F7F6FC] dark:bg-[#1C1742] hover:border-[#7551E8]/50 focus:outline-none focus:border-[#7551E8] cursor-pointer transition-colors"
+                        >
+                          {COACH_PERSONALITY_OPTIONS.map(opt => (
+                            <option
+                              key={opt.id}
+                              value={opt.id}
+                              className="bg-white dark:bg-[#141033] text-[#1B1636] dark:text-white"
+                            >
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                      </div>
+                      <span className="hidden lg:inline text-[12px] text-slate-500 dark:text-slate-400 truncate">
+                        {isCoachThinking
+                          ? streamingReply
+                            ? 'Replying...'
+                            : aiStatusNotice || 'Thinking...'
+                          : effectiveExplanationLang.name.toLowerCase() !== coachLanguage.toLowerCase()
+                          ? `Explanations in ${effectiveExplanationLang.name}`
+                          : 'Ask anything naturally — grammar, writing, speaking, or quizzes'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowLanguageSettings(true)}
+                        aria-label="Change language and level"
+                        className="lg:hidden h-8 max-w-[132px] min-[375px]:max-w-[168px] sm:max-w-none px-2 sm:px-2.5 rounded-lg text-[11.5px] font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#2B2361] bg-[#F7F6FC] dark:bg-[#1C1742] hover:border-[#7551E8]/50 whitespace-nowrap truncate cursor-pointer"
+                      >
+                        {coachLanguage} · {formatLevelLabel(coachLevel).replace(/\s*\(.*\)/, '')}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleStartNewConversation()}
+                        aria-label="New chat"
+                        title="New Chat"
+                        className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg bg-[#7551E8]/10 hover:bg-[#7551E8]/16 text-[#5B36D6] dark:text-[#C8B9FF] text-[12px] font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">New Chat</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Contextual Banners */}
+                  {examCoachContext && (
+                    <div className="shrink-0 px-4 sm:px-6 py-2.5 bg-[#7551E8]/8 border-b border-[#7551E8]/20 text-[12.5px] flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="font-semibold text-[#5B36D6] dark:text-[#C8B9FF]">
+                          Exam Coaching: {examCoachContext.trackTitle}
+                        </span>
+                        {examCoachContext.taskTitle && (
+                          <span className="text-slate-600 dark:text-slate-300">
+                            {' '}· {examCoachContext.taskTitle}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInitialExamTrackId(examCoachContext.trackId);
+                            setActiveTab('exam_prep');
+                          }}
+                          className="h-8 px-2.5 rounded-md bg-white dark:bg-[#1C1742] border border-[#7551E8]/30 text-[12px] font-medium text-[#7551E8] dark:text-[#C8B9FF] cursor-pointer"
+                        >
+                          Back to Task
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExamCoachContext(null)}
+                          className="h-8 px-2 text-[12px] font-medium text-slate-600 dark:text-slate-300 hover:text-[#1B1636] cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeScenario && (
+                    <div className="shrink-0 px-4 sm:px-6 py-2.5 bg-[#7551E8]/[0.06] dark:bg-[#7551E8]/14 border-b border-slate-200/80 dark:border-[#251E54] flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11.5px] font-medium text-[#5B36D6] dark:text-[#C8B9FF]">
+                          Roleplay · {activeScenario.role}
+                        </div>
+                        <div className="text-[13.5px] font-semibold text-[#1B1636] dark:text-white truncate">
+                          {activeScenario.title}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-[12px] px-2.5"
+                          onClick={() => {
+                            setActiveScenario(null);
+                            setCoachTopic('Everyday conversation');
+                            setActiveTab('practice');
+                          }}
+                        >
+                          Practice Hub
+                        </Button>
                         <Button
                           variant="primary"
                           size="sm"
-                          className="min-h-[44px]"
-                          onClick={() => handleStartScenario(activeScenario)}
+                          className="h-8 text-[12px] px-2.5"
+                          onClick={handleEndScenarioReview}
                         >
-                          Begin Roleplay
+                          End & Save
                         </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {memoryUnavailable && (
+                    <div className="shrink-0 px-4 sm:px-6 py-2.5 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/50 text-[12px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
+                        <span>Your conversation can continue, but personal memory is temporarily unavailable.</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setMemoryUnavailable(false)}
+                        className="h-8 px-2 text-[12px] font-semibold shrink-0 cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
+
+                  {languageBanner && (
+                    <div className="shrink-0 px-4 sm:px-6 py-2 bg-[#7551E8]/8 border-b border-[#7551E8]/20 text-[12px] font-medium text-[#5B36D6] dark:text-[#C8B9FF] flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Globe2 className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{languageBanner}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setLanguageBanner(null)}
+                        className="text-[12px] font-semibold hover:underline shrink-0 cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
+
+                  {pendingPrefSuggestion && (
+                    <div className="shrink-0 px-4 sm:px-6 py-2.5 bg-[#7551E8]/[0.07] dark:bg-[#7551E8]/18 border-b border-[#7551E8]/25 text-[12.5px] text-[#1B1636] dark:text-slate-100 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Globe2 className="w-4 h-4 text-[#7551E8] dark:text-[#C8B9FF] shrink-0" />
+                        <span className="leading-snug">{pendingPrefSuggestion.reason}</span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const sug = pendingPrefSuggestion;
+                            setPendingPrefSuggestion(null);
+                            if (sug.learningLanguage) {
+                              await handleUpdateTargetLanguage(sug.learningLanguage);
+                            }
+                            if (sug.explanationLanguage) {
+                              await handleChangeExplanationLanguage(sug.explanationLanguage);
+                            }
+                            showLearnToast('Language preferences updated.', 'info');
+                          }}
+                          className="h-7 px-3 rounded-lg bg-[#7551E8] text-white text-[12px] font-semibold hover:bg-[#6441d6] cursor-pointer transition-colors"
+                        >
+                          Save preference
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingPrefSuggestion(null)}
+                          className="h-7 px-2.5 rounded-lg text-[12px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#251E54] cursor-pointer transition-colors"
+                        >
+                          Keep current
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {sessionSummary && (
+                    <div className="shrink-0 px-4 sm:px-6 py-2 bg-emerald-500/10 border-b border-emerald-500/20 text-[12px] text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        <span className="truncate">{sessionSummary}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSessionSummary(null)}
+                        className="text-emerald-600 hover:underline font-semibold shrink-0 cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
+
+              {/* Scrollable Message Stream */}
+              <div className="flex-1 min-h-0 px-3 sm:px-6 py-5 sm:py-7 overflow-y-auto scroll-touch bg-gradient-to-b from-[#FAF8FF] via-[#FCFBFF] to-[#F8FAFC] dark:from-[#0F0C2B] dark:via-[#110D2F] dark:to-[#0E0B26]">
+                <div className="max-w-3xl mx-auto w-full space-y-5 min-h-full flex flex-col">
+                {coachMessages.length === 0 && !streamingReply ? (
+                  activeScenario ? (
+                    <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 space-y-4">
+                      <AnimatedNixRobot
+                        state={isCoachThinking ? 'thinking' : 'idle'}
+                        size="lg"
+                        personality={robotPersonality}
+                        interactive={true}
+                        onTap={() => setShowNixIntroPopover(true)}
+                        ariaLabel="Meet NixCoach — open quick guide"
+                      />
+                      <div className="space-y-1.5 max-w-md">
+                        <p className="text-[12px] font-medium text-[#7551E8] dark:text-[#C8B9FF]">
+                          Roleplay · {activeScenario.role} · {activeScenario.level}
+                        </p>
+                        <h3 className="text-[20px] font-semibold tracking-tight text-[#1B1636] dark:text-white">
+                          {activeScenario.title}
+                        </h3>
+                        <p className="text-[13.5px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                          {activeScenario.description}
+                        </p>
+                      </div>
+                      {!isCoachThinking && (
+                        <div className="pt-1">
+                          <Button
+                            variant="primary"
+                            size="md"
+                            onClick={() => handleStartScenario(activeScenario)}
+                          >
+                            Begin Roleplay
+                          </Button>
+                        </div>
                       )}
                     </div>
                   ) : (
-                    <div className="min-h-full flex flex-col items-center justify-center text-center p-4 sm:p-6 space-y-4">
-                      <div className="w-12 h-12 rounded-2xl bg-[#7655F6]/10 flex items-center justify-center text-[#7655F6]">
-                        <Sparkles className="w-6 h-6" />
-                      </div>
-                      <div className="space-y-1.5 max-w-sm">
-                        <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                          Start a conversation with your AI Coach.
-                        </h3>
-                        <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-                          Tuned for {coachLanguage} ({formatLevelLabel(coachLevel)})
-                          {activeGoals.length > 0 ? ` · ${activeGoals[0]}` : ''}. Say hi or pick a quick starter below.
-                        </p>
-                      </div>
-                      <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center gap-2 w-full max-w-md pt-1">
-                        {emptyChatSuggestions.map(suggestion => (
-                          <button
-                            key={suggestion}
-                            type="button"
-                            onClick={() => handleSendCoachMessage(suggestion)}
-                            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] hover:border-[#7655F6] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer text-left sm:text-center"
-                          >
-                            {suggestion}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    (() => {
+                      const shortLevel = formatLevelLabel(coachLevel).replace(/\s*\(.*\)/, '');
+                      const hasDistinctExplainLang =
+                        effectiveExplanationLang.name.toLowerCase() !== coachLanguage.toLowerCase();
+                      const starterList = [
+                        `Correct my grammar and explain why in ${effectiveExplanationLang.name}`,
+                        `Check a short ${coachLanguage} message before I send it`,
+                        vocabulary.length > 0
+                          ? `Quiz me on my saved ${coachLanguage} words`
+                          : `Let's practice a friendly ${shortLevel} ${coachLanguage} conversation`,
+                      ];
+                      return (
+                        <div className="flex-1 flex flex-col items-center justify-center text-center py-3 sm:py-10 px-2 sm:px-4 space-y-3.5 sm:space-y-5">
+                          <AnimatedNixRobot
+                            state={isCoachThinking ? 'thinking' : robotState === 'listening' ? 'listening' : 'welcome'}
+                            size="lg"
+                            personality={robotPersonality}
+                            interactive={true}
+                            onTap={() => setShowNixIntroPopover(true)}
+                            ariaLabel="Meet NixCoach — click for a quick guide"
+                          />
+                          <div className="space-y-1.5 sm:space-y-2 max-w-lg">
+                            <h3 className="text-[20px] sm:text-[24px] font-semibold tracking-tight text-[#1B1636] dark:text-white leading-tight">
+                              Hi! I&apos;m NixCoach.
+                            </h3>
+                            <p className="text-[13.5px] sm:text-[14px] text-slate-600 dark:text-slate-300 leading-relaxed text-balance">
+                              Tell me what you want to learn in your own words — grammar, writing,
+                              speaking, translation, or a quick quiz.
+                            </p>
+                            <p className="text-[12px] text-slate-500 dark:text-slate-400 pt-0.5">
+                              {coachLanguage} · {formatLevelLabel(coachLevel)}
+                              {hasDistinctExplainLang ? ` · Explanations in ${effectiveExplanationLang.name}` : ''}
+                            </p>
+                          </div>
+                          <div className="grid grid-cols-1 lg:grid-cols-3 gap-2 sm:gap-2.5 w-full max-w-3xl pt-0.5 sm:pt-1">
+                            {starterList.map(suggestion => (
+                              <button
+                                key={suggestion}
+                                type="button"
+                                onClick={() => handleSendCoachMessage(suggestion)}
+                                className="group min-h-[46px] sm:min-h-[54px] px-3.5 sm:px-4 py-2.5 sm:py-3.5 rounded-2xl bg-white dark:bg-[#161238] border border-slate-200/85 dark:border-[#2A225E] hover:border-[#7551E8]/60 hover:bg-[#FAF8FF] dark:hover:bg-[#1D1847] shadow-[0_1px_2px_rgba(27,22,54,0.03)] hover:shadow-[0_4px_12px_rgba(117,81,232,0.08)] text-[12.5px] font-medium text-[#1B1636] dark:text-slate-200 cursor-pointer text-left leading-snug transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7551E8]"
+                              >
+                                {suggestion}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()
                   )
                 ) : (
                   coachMessages.map(msg => {
@@ -3390,48 +3934,97 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
                         key={msg.id}
                         className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} space-y-2`}
                       >
-                        <div
-                          className={`max-w-[92%] sm:max-w-[78%] rounded-2xl p-3.5 sm:p-4 text-xs sm:text-sm leading-relaxed shadow-xs ${
-                            isUser
-                              ? 'bg-[#7655F6] text-white rounded-br-xs'
-                              : 'bg-white dark:bg-[#18143F] text-slate-900 dark:text-white border border-slate-200/80 dark:border-[#2B2363] rounded-bl-xs'
-                          }`}
-                        >
-                          {!isUser && (
-                            <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#7655F6] dark:text-[#b8a5ff] mb-1.5">
-                              <span className="flex items-center gap-1.5 min-w-0 truncate">
+                        {isUser ? (
+                          <div className="max-w-[88%] sm:max-w-[76%] flex items-end gap-2.5">
+                            <div className="space-y-1 flex flex-col items-end">
+                              <div className="rounded-2xl rounded-tr-sm px-4 py-3 text-[14px] leading-[1.6] bg-[#7551E8] text-white shadow-[0_1px_3px_rgba(117,81,232,0.18)]">
+                                <p
+                                  dir={detectTextDirection(msg.content)}
+                                  className={`whitespace-pre-wrap break-words ${detectTextDirection(msg.content) === 'rtl' ? 'text-right' : 'text-left'}`}
+                                >
+                                  {msg.content}
+                                </p>
+                              </div>
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums px-1">
+                                You · {msg.timestamp}
+                              </span>
+                            </div>
+                            <span className="shrink-0 mb-5 hidden sm:inline-flex">
+                              <Avatar
+                                src={userProfile?.photoURL || currentUser?.photoURL || currentUser?.avatar}
+                                name={userProfile?.displayName || currentUser?.displayName || currentUser?.name || 'You'}
+                                size="xs"
+                                isOnline={false}
+                              />
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="max-w-[94%] sm:max-w-[82%] space-y-1.5">
+                            <div className="flex items-center justify-between gap-3 px-0.5">
+                              <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-[#1B1636] dark:text-slate-200 min-w-0 truncate">
                                 <AnimatedNixRobot
-                                  state="speaking"
+                                  state={speakingMessageId === msg.id ? 'speaking' : 'idle'}
                                   size="xs"
                                   personality={robotPersonality}
-                                  interactive={false}
+                                  interactive={true}
+                                  onTap={() => setShowNixIntroPopover(true)}
+                                  ariaLabel="Open NixCoach guide"
                                 />
-                                <span>Nix Coach</span>
+                                <span>NixCoach</span>
+                                <span className="text-[11px] font-normal text-slate-400 dark:text-slate-500 tabular-nums">
+                                  · {msg.timestamp}
+                                </span>
                               </span>
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex items-center gap-0.5 shrink-0">
                                 <PronunciationButton
                                   text={msg.content}
                                   language={coachLanguage}
                                   size="sm"
-                                  className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px]"
+                                  className="min-w-[30px] min-h-[30px]"
+                                  onPlayingChange={playing =>
+                                    setSpeakingMessageId(prev =>
+                                      playing ? msg.id : prev === msg.id ? null : prev
+                                    )
+                                  }
                                 />
                                 <button
                                   type="button"
+                                  onClick={() => handleCopyCoachMessage(msg.id, msg.content)}
+                                  aria-label={copiedMsgId === msg.id ? 'Copied message' : 'Copy message'}
+                                  title={copiedMsgId === msg.id ? 'Copied' : 'Copy'}
+                                  className="h-7 px-2 rounded-md text-[12px] font-medium text-slate-500 dark:text-slate-400 hover:text-[#7551E8] hover:bg-[#F3F0FF] dark:hover:bg-[#1E184A] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                >
+                                  {copiedMsgId === msg.id ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                      <span className="hidden sm:inline text-emerald-600 dark:text-emerald-400">Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3.5 h-3.5" />
+                                      <span className="hidden sm:inline">Copy</span>
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => setInspectText(msg.content)}
-                                  className="min-h-[44px] sm:min-h-[36px] px-2 text-[11px] text-slate-500 dark:text-slate-300 hover:text-[#7655F6] cursor-pointer"
+                                  className="h-7 px-2 rounded-md text-[12px] font-medium text-slate-500 dark:text-slate-400 hover:text-[#7551E8] hover:bg-[#F3F0FF] dark:hover:bg-[#1E184A] cursor-pointer transition-colors"
                                 >
                                   Explain
                                 </button>
                               </div>
                             </div>
-                          )}
-
-                          <p className="whitespace-pre-wrap break-words">{msg.content}</p>
-
-                          <div className="mt-1 text-[10px] opacity-75 text-right tabular-nums">
-                            {msg.timestamp}
+                            <div className="rounded-2xl rounded-tl-sm px-4 py-3.5 text-[14px] leading-[1.65] bg-white dark:bg-[#161238] text-[#1B1636] dark:text-slate-100 border border-slate-200/85 dark:border-[#2A225E] shadow-[0_1px_2px_rgba(27,22,54,0.03)]">
+                              <p
+                                dir={detectTextDirection(msg.content)}
+                                className={`whitespace-pre-wrap break-words ${detectTextDirection(msg.content) === 'rtl' ? 'text-right' : 'text-left'}`}
+                              >
+                                {msg.content}
+                              </p>
+                            </div>
                           </div>
-                        </div>
+                        )}
 
                         {/* Adaptation Reason & Grammar Correction or Tip */}
                         {!isUser && (msg.adaptationReason || msg.correction || msg.grammarTip) && (
@@ -3446,15 +4039,25 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
                                 <span className="font-bold text-emerald-700 dark:text-emerald-400 block mb-0.5">
                                   Natural correction
                                 </span>
-                                <span>{msg.correction}</span>
+                                <span
+                                  dir={detectTextDirection(msg.correction)}
+                                  className={`block ${detectTextDirection(msg.correction) === 'rtl' ? 'text-right' : 'text-left'}`}
+                                >
+                                  {msg.correction}
+                                </span>
                               </div>
                             )}
                             {msg.grammarTip && (
-                              <div className="p-3 rounded-2xl bg-[#7958F5]/5 border border-[#7958F5]/20 text-xs text-slate-700 dark:text-slate-300">
-                                <span className="font-bold text-[#7958F5] dark:text-[#a085ff] block mb-0.5">
+                              <div className="p-3 rounded-2xl bg-[#7655F6]/5 border border-[#7655F6]/20 text-xs text-slate-700 dark:text-slate-300">
+                                <span className="font-bold text-[#7655F6] dark:text-[#C4B5FD] block mb-0.5">
                                   Tip
                                 </span>
-                                <span>{msg.grammarTip}</span>
+                                <span
+                                  dir={detectTextDirection(msg.grammarTip)}
+                                  className={`block ${detectTextDirection(msg.grammarTip) === 'rtl' ? 'text-right' : 'text-left'}`}
+                                >
+                                  {msg.grammarTip}
+                                </span>
                               </div>
                             )}
                           </div>
@@ -3473,7 +4076,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
                                   onClick={() =>
                                     setRevealedHints(prev => ({ ...prev, [msg.id]: !prev[msg.id] }))
                                   }
-                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#7958F5] hover:underline cursor-pointer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#7655F6] dark:text-[#C4B5FD] hover:underline cursor-pointer"
                                 >
                                   <HelpCircle className="w-3.5 h-3.5" />
                                   <span>{revealedHints[msg.id] ? 'Hide Hint' : 'Show Hint'}</span>
@@ -3481,12 +4084,18 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
                               )}
                             </div>
 
-                            <p className="text-sm font-medium text-slate-800 dark:text-slate-100 leading-snug">
+                            <p
+                              dir={detectTextDirection(msg.practiceExercise.question)}
+                              className={`text-sm font-medium text-slate-800 dark:text-slate-100 leading-snug ${detectTextDirection(msg.practiceExercise.question) === 'rtl' ? 'text-right' : 'text-left'}`}
+                            >
                               {msg.practiceExercise.question}
                             </p>
 
                             {revealedHints[msg.id] && msg.practiceExercise.hint && (
-                              <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#18143F] p-2.5 rounded-xl border border-slate-200/80 dark:border-[#2B2363]">
+                              <p
+                                dir={detectTextDirection(msg.practiceExercise.hint)}
+                                className={`text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#18143F] p-2.5 rounded-xl border border-slate-200/80 dark:border-[#2B2363] ${detectTextDirection(msg.practiceExercise.hint) === 'rtl' ? 'text-right' : 'text-left'}`}
+                              >
                                 Hint: {msg.practiceExercise.hint}
                               </p>
                             )}
@@ -3655,7 +4264,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
                                             {v.word}
                                           </span>
                                           {v.pronunciation && (
-                                            <span className="text-[11px] font-mono text-[#7958F5] dark:text-[#a085ff] block">
+                                            <span className="text-[11px] font-mono text-[#7655F6] dark:text-[#C4B5FD] block">
                                               {v.pronunciation}
                                             </span>
                                           )}
@@ -3731,7 +4340,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
                                 type="button"
                                 disabled={isCoachThinking}
                                 onClick={() => handleSendCoachMessage(phrase)}
-                                className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-medium bg-white hover:bg-[#7958F5]/10 dark:bg-[#130F35] dark:hover:bg-[#2B2363] border border-slate-200 dark:border-[#2B2363] text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50 text-left"
+                                className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-medium bg-white hover:bg-[#7655F6]/10 dark:bg-[#130F35] dark:hover:bg-[#2A225E] border border-slate-200 dark:border-[#2A225E] text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50 text-left"
                               >
                                 {phrase}
                               </button>
@@ -3745,24 +4354,66 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
 
                 {isCoachThinking && (
                   streamingReply ? (
-                    <div className="flex flex-col items-start space-y-2" data-testid="coach-streaming-bubble">
-                      <div className="max-w-[92%] sm:max-w-[78%] rounded-2xl rounded-bl-xs p-3.5 sm:p-4 text-xs sm:text-sm leading-relaxed shadow-xs bg-white dark:bg-[#18143F] text-slate-900 dark:text-white border border-slate-200/80 dark:border-[#2B2363]">
-                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#7958F5] dark:text-[#a085ff] mb-1.5">
-                          <AnimatedNixRobot
-                            state="speaking"
-                            size="xs"
-                            personality={robotPersonality}
-                            interactive={false}
-                          />
-                          <span>Nix Coach</span>
-                        </div>
-                        <p className="whitespace-pre-wrap break-words">{streamingReply}</p>
+                    <div
+                      className="flex flex-col items-start gap-1.5"
+                      data-testid="coach-streaming-bubble"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <div className="flex items-center gap-2 px-1">
+                        <AnimatedNixRobot
+                          state="speaking"
+                          size="xs"
+                          personality={robotPersonality}
+                          interactive={false}
+                        />
+                        <span className="text-[12px] font-semibold text-[#5B36D6] dark:text-[#C8B9FF]">
+                          NixCoach
+                        </span>
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                          · replying…
+                        </span>
+                      </div>
+                      <div className="max-w-[92%] sm:max-w-[82%] rounded-2xl rounded-tl-sm px-4 py-3.5 text-[14px] leading-[1.65] bg-white dark:bg-[#141033] text-[#1B1636] dark:text-slate-100 border border-slate-200/90 dark:border-[#251E54]">
+                        <p
+                          dir={detectTextDirection(streamingReply)}
+                          className={`whitespace-pre-wrap break-words ${detectTextDirection(streamingReply) === 'rtl' ? 'text-right' : 'text-left'}`}
+                        >
+                          {streamingReply}
+                        </p>
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2 p-3 rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] max-w-sm text-xs text-slate-500 dark:text-slate-300">
-                      <RefreshCw className="w-4 h-4 text-[#7958F5] animate-spin shrink-0" />
-                      <span>{aiStatusNotice || `Nix is thinking in ${coachLanguage}...`}</span>
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="flex flex-col items-start gap-1.5"
+                    >
+                      <div className="flex items-center gap-2 px-0.5">
+                        <AnimatedNixRobot
+                          state="thinking"
+                          size="xs"
+                          personality={robotPersonality}
+                          interactive={false}
+                        />
+                        <span className="text-[12px] font-semibold text-[#5B36D6] dark:text-[#C8B9FF]">
+                          NixCoach
+                        </span>
+                      </div>
+                      <div className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-2xl rounded-tl-sm bg-white dark:bg-[#161238] border border-slate-200/85 dark:border-[#2A225E] shadow-[0_1px_2px_rgba(27,22,54,0.03)] text-[13px] text-slate-600 dark:text-slate-300">
+                        <span className="inline-flex items-center gap-1" aria-hidden="true">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#7551E8] nix-thinking-dot" />
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-[#7551E8] nix-thinking-dot"
+                            style={{ animationDelay: '0.18s' }}
+                          />
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-[#7551E8] nix-thinking-dot"
+                            style={{ animationDelay: '0.36s' }}
+                          />
+                        </span>
+                        <span>{aiStatusNotice || `Thinking in ${coachLanguage}...`}</span>
+                      </div>
                     </div>
                   )
                 )}
@@ -3817,65 +4468,142 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
                   </div>
                 )}
                 <div ref={coachEndRef} />
+                </div>
               </div>
 
-              {/* Chat Input Bar with Voice STT & Stop/Send */}
+              {/* Docked Message Composer */}
               <form
                 onSubmit={e => {
                   e.preventDefault();
                   handleSendCoachMessage();
                 }}
-                className="shrink-0 p-2.5 sm:p-3.5 pb-safe border-t border-slate-200 dark:border-[#2B2363] bg-white dark:bg-[#18143F] flex items-center gap-2"
+                className="shrink-0 px-2.5 sm:px-6 pt-2.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-3.5 border-t border-slate-200/80 dark:border-[#251E54] bg-white/95 dark:bg-[#141033]/95"
               >
-                <button
-                  type="button"
-                  onClick={handleToggleVoiceInput}
-                  aria-label={isListeningVoice ? 'Stop voice input' : 'Voice input'}
-                  className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center shrink-0 border transition-colors cursor-pointer ${
-                    isListeningVoice
-                      ? 'bg-rose-500 text-white border-rose-500'
-                      : 'bg-slate-100 dark:bg-[#130F35] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#2B2363] hover:border-[#7958F5]'
-                  }`}
-                >
-                  {isListeningVoice ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                </button>
-
-                <input
-                  type="text"
-                  maxLength={2500}
-                  placeholder={`Message your ${coachLanguage} coach...`}
-                  value={coachInput}
-                  onChange={handleCoachInputChange}
-                  disabled={isCoachThinking}
-                  className="flex-1 min-w-0 min-h-[44px] py-2.5 px-3.5 text-sm rounded-xl bg-slate-100 dark:bg-[#130F35] border border-transparent focus:border-[#7958F5] focus:outline-none text-slate-900 dark:text-white placeholder-slate-400"
-                />
-
-                {isCoachThinking ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleCancelCoachRequest}
-                    aria-label="Stop response"
-                    className="min-h-[44px] px-4 whitespace-nowrap shrink-0 border-rose-300 text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300"
-                  >
-                    Stop
-                  </Button>
-                ) : (
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    disabled={!coachInput.trim()}
-                    rightIcon={<Send className="w-3.5 h-3.5" />}
-                    className="min-h-[44px] px-4 whitespace-nowrap shrink-0"
-                  >
-                    Send
-                  </Button>
+                {isListeningVoice && (
+                  <p className="max-w-3xl mx-auto mb-1.5 text-[12px] font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1.5 px-1">
+                    <Mic className="w-3.5 h-3.5 shrink-0" />
+                    <span>Listening... tap the microphone button to stop.</span>
+                  </p>
                 )}
+                <div className="max-w-3xl mx-auto flex items-end gap-1.5 sm:gap-2 rounded-2xl bg-[#FAF9FE] dark:bg-[#0D0A24] border border-slate-200/90 dark:border-[#2B2361] hover:border-[#7551E8]/45 p-1.5 sm:p-2 shadow-[0_1px_3px_rgba(27,22,54,0.04)] focus-within:bg-white dark:focus-within:bg-[#110C2E] focus-within:border-[#7551E8] focus-within:ring-2 focus-within:ring-[#7551E8]/15 transition-all">
+                  <button
+                    type="button"
+                    onClick={handleToggleVoiceInput}
+                    aria-label={isListeningVoice ? 'Stop voice input' : 'Voice input'}
+                    aria-pressed={isListeningVoice}
+                    title={isListeningVoice ? 'Stop voice input' : 'Voice input'}
+                    className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7551E8] ${
+                      isListeningVoice
+                        ? 'bg-rose-500 text-white hover:bg-rose-600'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-[#7551E8] hover:bg-[#EFEAFF] dark:hover:bg-[#1E184A]'
+                    }`}
+                  >
+                    {isListeningVoice ? <MicOff className="w-[18px] h-[18px]" /> : <Mic className="w-[18px] h-[18px]" />}
+                  </button>
+
+                  <textarea
+                    ref={coachTextareaRef}
+                    rows={1}
+                    maxLength={2500}
+                    placeholder={
+                      teachingMode === 'writing'
+                        ? 'Paste text to improve...'
+                        : teachingMode === 'grammar'
+                        ? 'Ask a grammar question...'
+                        : teachingMode === 'vocabulary'
+                        ? 'Ask for new words...'
+                        : 'Message NixCoach...'
+                    }
+                    value={coachInput}
+                    dir={coachInput.trim() ? detectTextDirection(coachInput) : 'auto'}
+                    onChange={handleCoachInputChange}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (!isCoachThinking && coachInput.trim()) {
+                          handleSendCoachMessage();
+                        }
+                      }
+                    }}
+                    disabled={isCoachThinking}
+                    className={`flex-1 min-w-0 max-h-32 min-h-[40px] py-2 px-1.5 text-[14px] leading-[22px] bg-transparent border-none focus:outline-none text-[#1B1636] dark:text-white placeholder-slate-400 resize-none overflow-y-auto ${coachInput.trim() && detectTextDirection(coachInput) === 'rtl' ? 'text-right' : 'text-left'}`}
+                  />
+
+                  {isCoachThinking ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleCancelCoachRequest}
+                      aria-label="Stop response"
+                      className="h-9 sm:h-10 px-3 sm:px-4 rounded-xl whitespace-nowrap shrink-0 border-rose-300 text-rose-600 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300"
+                    >
+                      Stop
+                    </Button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={!coachInput.trim()}
+                      aria-label="Send message"
+                      title="Send"
+                      className="h-9 w-9 sm:h-10 sm:w-auto sm:px-4 rounded-xl bg-[#7551E8] hover:bg-[#6540DC] active:scale-[0.98] disabled:bg-[#7551E8]/35 disabled:text-white/80 disabled:cursor-not-allowed text-white text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7551E8] focus-visible:ring-offset-1"
+                    >
+                      <span className="hidden sm:inline">Send</span>
+                      <Send className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                    </button>
+                  )}
+                </div>
               </form>
+                </div>
+              )}
             </div>
-          </div>
+
+            {/* Optional Collapsible Right-Side Study Panel */}
+            <NixCoachStudyPanel
+              isOpen={nixStudyPanelOpen}
+              onClose={() => setNixStudyPanelOpen(false)}
+              topic={coachTopic}
+              scenarioTitle={activeScenario?.title}
+              currentLessonTitle={academyProgressSummary.lastAccessedItem?.title || null}
+              targetLanguage={coachLanguage}
+              explanationLanguage={effectiveExplanationLang.name}
+              personalityLabel={
+                COACH_PERSONALITY_OPTIONS.find(o => o.id === coachPersonality)?.label || 'Teacher'
+              }
+              levelLabel={formatLevelLabel(coachLevel)}
+              activeMode={teachingMode}
+              learningObjectives={studyObjectives}
+              sessionMessageCount={coachMessages.length}
+              canSaveSession={canSaveActiveSession}
+              courseCompletedLessons={academyProgressSummary.totalAcademyCompleted}
+              courseTotalLessons={academyProgressSummary.totalAcademyItems}
+              streakDays={currentStreakDays}
+              todayMinutes={todayMinutesCount}
+              vocabMastered={unifiedDashboard.overall.vocabMastered}
+              vocabTotal={unifiedDashboard.overall.vocabTotal}
+              vocabDue={unifiedDashboard.overall.vocabDueCount}
+              grammarFocusTitle={grammarFocusTitle}
+              grammarFocusMeta={grammarFocusMeta}
+              suggestedExercises={suggestedExercises}
+              onEditSession={() => setNixCoachView('settings')}
+              onOpenView={handleSelectNixView}
+              onSaveSession={handleSaveCurrentNixSession}
+            />
+
+          {/* Interactive NixCoach Introduction & Quick Guide Popover */}
+          <NixCoachIntroPopover
+            open={showNixIntroPopover}
+            onClose={() => setShowNixIntroPopover(false)}
+            targetLanguage={coachLanguage}
+            explanationLanguage={effectiveExplanationLang.name}
+            personalityLabel={
+              COACH_PERSONALITY_OPTIONS.find(o => o.id === coachPersonality)?.label || 'Teacher'
+            }
+            levelLabel={formatLevelLabel(coachLevel)}
+            onStartChat={() => setNixCoachView('chat')}
+            onOpenHelp={() => setNixCoachView('help')}
+            onOpenDashboard={() => setNixCoachView('dashboard')}
+          />
 
           {/* Dedicated Companion Memory Manager Modal */}
           <CompanionMemoryModal
@@ -3930,8 +4658,9 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
               </div>
             </div>
           </Modal>
-        </div>
-      )}
+          </div>
+        );
+      })()}
 
       {/* ==================================================== */}
       {/* TAB 1B: ENGLISH LEARNING ACADEMY                     */}
@@ -4132,7 +4861,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
       {/* ==================================================== */}
       {activeTab === 'vocabulary' && (
         <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-3 sm:p-5 lg:p-8">
-          <div className="max-w-5xl mx-auto w-full">
+          <div className="max-w-6xl mx-auto w-full">
             <React.Suspense
               fallback={
                 <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -4196,11 +4925,11 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
       {/* ==================================================== */}
       {activeTab === 'practice' && (
         <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-3 sm:p-5 lg:p-8">
-          <div className="max-w-5xl mx-auto w-full">
+          <div className="max-w-6xl mx-auto w-full">
             <React.Suspense
               fallback={
                 <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#7958F5]" />
+                  <Loader2 className="w-6 h-6 animate-spin text-[#7655F6]" />
                   <span>Loading Practice Studio...</span>
                 </div>
               }
@@ -4272,7 +5001,7 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
       {/* ==================================================== */}
       {activeTab === 'progress' && (
         <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-3 sm:p-5 lg:p-8">
-          <div className="max-w-5xl mx-auto space-y-8">
+          <div className="max-w-6xl mx-auto w-full space-y-8">
             <LearnProgressView
               metrics={genuineProgress}
               targetLanguage={coachLanguage}
@@ -4322,8 +5051,8 @@ export const LearnScreen: React.FC<LearnScreenProps> = ({
       {/* TAB 5: PRACTICE STANDINGS (REAL SERVER RANKING)      */}
       {/* ==================================================== */}
       {activeTab === 'leaderboard' && (
-        <div className="flex-1 min-h-0 overflow-y-auto scroll-touch p-3 sm:p-5 lg:p-8">
-          <div className="max-w-4xl mx-auto space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto scroll-touch px-3 sm:px-6 lg:px-8 py-5 sm:py-6">
+          <div className="max-w-6xl mx-auto w-full space-y-5">
             <div className="rounded-2xl bg-white dark:bg-[#18143F] border border-slate-200 dark:border-[#2B2363] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h2 className="text-lg font-bold text-[#25213D] dark:text-white flex items-center gap-2">

@@ -365,7 +365,7 @@ describe('NixTalk Diamond Economy — Part 1 Completion, Payment Adapters, Sandb
     });
   });
 
-  test('1. Payment adapter registry lists all 8 adapters with liveChargesEnabled=false', async () => {
+  test('1. Payment adapter registry lists all 9 adapters (including xsolla sandbox prep) with liveChargesEnabled=false', async () => {
     const res = await api(baseUrl, '/api/economy/payments/adapters', 'token_alice');
     expect(res.status).toBe(200);
     expect(res.json.sandboxAvailable).toBe(true);
@@ -373,6 +373,7 @@ describe('NixTalk Diamond Economy — Part 1 Completion, Payment Adapters, Sandb
 
     const ids = res.json.adapters.map((a: any) => a.id);
     expect(ids).toEqual([
+      'xsolla',
       'stripe',
       'payfast',
       'jazzcash',

@@ -64,41 +64,62 @@ export async function startActiveSession(
       updatedAt: serverTimestamp(),
     }).catch(() => {});
 
+    const haltHeartbeatPolling = () => {
+      if (heartbeatInterval) {
+        clearInterval(heartbeatInterval);
+        heartbeatInterval = null;
+      }
+      clearLifecycleListeners();
+    };
+
     const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+    let heartbeatStopped = false;
     if (isVisible) {
-      await sendActivityHeartbeat('start', sessionId, sessionType);
+      const startRes = await sendActivityHeartbeat('start', sessionId, sessionType);
+      if (startRes?.unavailable) {
+        heartbeatStopped = true;
+      }
     }
 
-    // Periodic server-clocked heartbeat every 45s while foregrounded and active
-    if (heartbeatInterval) clearInterval(heartbeatInterval);
-    heartbeatInterval = setInterval(async () => {
-      const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
-      if (activeSessionId && userId && visible) {
-        await sendActivityHeartbeat('heartbeat', activeSessionId, activeSessionType);
-      }
-    }, 45000);
+    if (!heartbeatStopped) {
+      // Periodic server-clocked heartbeat every 45s while foregrounded and active
+      if (heartbeatInterval) clearInterval(heartbeatInterval);
+      heartbeatInterval = setInterval(async () => {
+        const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+        if (activeSessionId && userId && visible) {
+          const hbRes = await sendActivityHeartbeat('heartbeat', activeSessionId, activeSessionType);
+          if (hbRes?.unavailable) {
+            haltHeartbeatPolling();
+          }
+        }
+      }, 45000);
 
-    clearLifecycleListeners();
-    if (typeof document !== 'undefined' && typeof window !== 'undefined') {
-      const onVisibility = () => {
-        if (!activeSessionId || !activeUserId) return;
-        if (document.visibilityState === 'visible') {
-          void sendActivityHeartbeat('start', activeSessionId, activeSessionType);
-        } else {
-          void sendActivityHeartbeat('stop', activeSessionId, activeSessionType);
-        }
-      };
-      const onPageHide = () => {
-        if (activeSessionId && activeUserId) {
-          void sendActivityHeartbeat('stop', activeSessionId, activeSessionType);
-        }
-      };
-      document.addEventListener('visibilitychange', onVisibility);
-      window.addEventListener('pagehide', onPageHide);
-      visibilityCleanup = () => {
-        document.removeEventListener('visibilitychange', onVisibility);
-        window.removeEventListener('pagehide', onPageHide);
-      };
+      clearLifecycleListeners();
+      if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+        const onVisibility = () => {
+          if (!activeSessionId || !activeUserId) return;
+          if (document.visibilityState === 'visible') {
+            void sendActivityHeartbeat('start', activeSessionId, activeSessionType).then(res => {
+              if (res?.unavailable) haltHeartbeatPolling();
+            });
+          } else {
+            void sendActivityHeartbeat('stop', activeSessionId, activeSessionType);
+          }
+        };
+        const onPageHide = () => {
+          if (activeSessionId && activeUserId) {
+            void sendActivityHeartbeat('stop', activeSessionId, activeSessionType);
+          }
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+        window.addEventListener('pagehide', onPageHide);
+        visibilityCleanup = () => {
+          document.removeEventListener('visibilitychange', onVisibility);
+          window.removeEventListener('pagehide', onPageHide);
+        };
+      }
+    } else {
+      haltHeartbeatPolling();
     }
 
     return sessionId;

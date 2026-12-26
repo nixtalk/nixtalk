@@ -789,7 +789,7 @@ export const ExamPrepHub: React.FC<ExamPrepHubProps> = ({
   return (
     <div className="max-w-6xl mx-auto w-full space-y-6">
       {/* Header + Track Selector */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             {onBackToAcademy && (
@@ -817,7 +817,7 @@ export const ExamPrepHub: React.FC<ExamPrepHubProps> = ({
         <div
           role="tablist"
           aria-label="Exam preparation track"
-          className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] overflow-x-auto no-scrollbar max-w-full"
+          className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] overflow-x-auto no-scrollbar max-w-full shrink-0"
         >
           {TRACK_ORDER.map(tId => {
             const def = EXAM_PREP_TRACKS[tId];
