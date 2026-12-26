@@ -145,6 +145,7 @@ describe('NixTalk Learn Companion Upgrade — Levels, Emotion, Practice Bank & S
         throw new Error('Unauthorized');
       },
       aiClient: null,
+      firestore: null,
     });
 
     try {
