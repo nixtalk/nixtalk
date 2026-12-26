@@ -1,10 +1,18 @@
 import React from 'react';
 import { AlertCircle } from 'lucide-react';
-import type { CreatorEarningsSummary, CreatorStatus } from '../../types/economy';
+import type {
+  CreatorEarningsSummary,
+  CreatorStatus,
+  ReadOnlyAvailabilityMeta,
+  ReadOnlyCreatorStudioSummary,
+} from '../../types/economy';
 
 export interface CreatorReadOnlyFallbackProps {
   creatorStatus?: CreatorStatus | string | null;
   creatorEarnings?: Partial<CreatorEarningsSummary> | null;
+  readOnlyAvailability?: ReadOnlyAvailabilityMeta;
+  readOnlyStudio?: ReadOnlyCreatorStudioSummary | null;
+  studioLoading?: boolean;
 }
 
 function formatCentsOrUnavailable(value: unknown): { text: string; available: boolean } {
@@ -24,22 +32,30 @@ function formatStatusOrUnavailable(value: unknown): { text: string; available: b
 export const CreatorReadOnlyFallback: React.FC<CreatorReadOnlyFallbackProps> = ({
   creatorStatus,
   creatorEarnings,
+  readOnlyAvailability,
+  readOnlyStudio,
+  studioLoading = false,
 }) => {
-  const pending = formatCentsOrUnavailable(creatorEarnings?.pendingCents);
-  const available = formatCentsOrUnavailable(creatorEarnings?.availableCents);
-  const reserved = formatCentsOrUnavailable(creatorEarnings?.reservedWithdrawalCents);
-  const paid = formatCentsOrUnavailable(creatorEarnings?.paidCents);
-  const status = formatStatusOrUnavailable(creatorStatus);
+  const effectiveStatus =
+    readOnlyAvailability?.creatorStatusAvailable === false ? null : creatorStatus;
+  const effectiveEarnings =
+    readOnlyAvailability?.creatorEarningsAvailable === false ? null : creatorEarnings;
+
+  const pending = formatCentsOrUnavailable(effectiveEarnings?.pendingCents);
+  const available = formatCentsOrUnavailable(effectiveEarnings?.availableCents);
+  const reserved = formatCentsOrUnavailable(effectiveEarnings?.reservedWithdrawalCents);
+  const paid = formatCentsOrUnavailable(effectiveEarnings?.paidCents);
+  const status = formatStatusOrUnavailable(effectiveStatus);
 
   const reversedCents =
-    typeof creatorEarnings?.reversedCents === 'number' &&
-    Number.isFinite(creatorEarnings.reversedCents)
-      ? creatorEarnings.reversedCents
+    typeof effectiveEarnings?.reversedCents === 'number' &&
+    Number.isFinite(effectiveEarnings.reversedCents)
+      ? effectiveEarnings.reversedCents
       : 0;
   const recoveryDebtCents =
-    typeof creatorEarnings?.recoveryDebtCents === 'number' &&
-    Number.isFinite(creatorEarnings.recoveryDebtCents)
-      ? creatorEarnings.recoveryDebtCents
+    typeof effectiveEarnings?.recoveryDebtCents === 'number' &&
+    Number.isFinite(effectiveEarnings.recoveryDebtCents)
+      ? effectiveEarnings.recoveryDebtCents
       : 0;
 
   return (
@@ -52,9 +68,9 @@ export const CreatorReadOnlyFallback: React.FC<CreatorReadOnlyFallbackProps> = (
           </div>
           <p className="leading-relaxed">
             Creator write actions (applications, payout account updates, and withdrawal requests) are
-            unavailable because of current Firestore Starter Tier permissions. Full application
-            details, live earnings statements, and withdrawal history require server-side Firestore
-            Admin access.
+            disabled because of current Firestore Starter Tier permissions and NixTalk&apos;s permanent
+            withdrawal lock. Only owner-permitted read-only status, masked application summaries,
+            earnings entries, and masked withdrawal records are displayed.
           </p>
         </div>
       </div>
@@ -134,6 +150,133 @@ export const CreatorReadOnlyFallback: React.FC<CreatorReadOnlyFallbackProps> = (
               Recovery Debt: ${(recoveryDebtCents / 100).toFixed(2)}
             </span>
           )}
+        </div>
+      )}
+
+      {(studioLoading || readOnlyStudio) && (
+        <div className="space-y-3" data-testid="creator-readonly-details">
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2">
+            <div className="font-bold text-[#25213D] dark:text-white">
+              Creator Application (Read-Only)
+            </div>
+            {studioLoading && !readOnlyStudio ? (
+              <p className="text-slate-500 dark:text-slate-400">Loading creator application record...</p>
+            ) : !readOnlyStudio?.applicationAvailable ? (
+              <p className="text-slate-500 dark:text-slate-400">
+                Creator application record could not be loaded under current permissions.
+              </p>
+            ) : !readOnlyStudio.application ? (
+              <p className="text-slate-500 dark:text-slate-400">
+                No creator application on file. New applications and payout account edits require server-side Firestore Admin access.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-600 dark:text-slate-300">
+                <div>
+                  <span className="text-slate-500">Status: </span>
+                  <span className="font-semibold capitalize text-[#25213D] dark:text-white">
+                    {String(readOnlyStudio.application.status || '').replace(/_/g, ' ')}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Verification: </span>
+                  <span className="font-semibold capitalize">
+                    {String(readOnlyStudio.application.identityVerificationStatus || 'pending')}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Payout Country: </span>
+                  <span className="font-semibold">{readOnlyStudio.application.payoutCountry}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Account Summary: </span>
+                  <span className="font-semibold">{readOnlyStudio.application.payoutAccountSummary}</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2">
+            <div className="font-bold text-[#25213D] dark:text-white">
+              Withdrawals (Read-Only)
+            </div>
+            <p className="text-slate-500 dark:text-slate-400">
+              Withdrawals are permanently disabled. Past requests remain visible here with masked payout destinations only.
+            </p>
+            {studioLoading && !readOnlyStudio ? (
+              <p className="text-slate-500 dark:text-slate-400">Loading withdrawal history...</p>
+            ) : !readOnlyStudio?.withdrawalsAvailable ? (
+              <p className="text-slate-500 dark:text-slate-400">
+                Withdrawal history could not be loaded under current permissions.
+              </p>
+            ) : readOnlyStudio.withdrawals.length === 0 ? (
+              <p className="text-slate-500 dark:text-slate-400">No withdrawal requests on record.</p>
+            ) : (
+              <div className="space-y-1.5 pt-1 border-t border-slate-200 dark:border-[#2B2363]">
+                {readOnlyStudio.withdrawals.slice(0, 10).map(w => (
+                  <div
+                    key={w.id}
+                    className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/50 dark:border-[#2B2363] pb-1 last:border-b-0"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[#25213D] dark:text-white">
+                        {w.currency} {w.amountLocal}
+                      </span>{' '}
+                      <span className="capitalize text-slate-500">
+                        ({String(w.status || '').replace(/_/g, ' ')})
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-500 truncate">
+                      {w.payoutMethod} · {w.payoutDestinationMasked}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363] space-y-2">
+            <div className="font-bold text-[#25213D] dark:text-white">
+              Creator Earnings Statement (
+              {readOnlyStudio?.earningsHistoryAvailable
+                ? readOnlyStudio.earningsHistory.length
+                : 'Not loaded'}
+              )
+            </div>
+            {studioLoading && !readOnlyStudio ? (
+              <p className="text-slate-500 dark:text-slate-400">Loading creator earnings ledger...</p>
+            ) : !readOnlyStudio?.earningsHistoryAvailable ? (
+              <p className="text-slate-500 dark:text-slate-400">
+                Creator earnings statement could not be loaded under current permissions.
+              </p>
+            ) : readOnlyStudio.earningsHistory.length === 0 ? (
+              <p className="text-slate-500 dark:text-slate-400">No creator gift earnings recorded yet.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                {readOnlyStudio.earningsHistory.slice(0, 15).map(entry => (
+                  <div
+                    key={entry.id}
+                    className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/50 dark:border-[#2B2363] pb-1 last:border-b-0"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[#25213D] dark:text-white">
+                        {entry.giftName}
+                      </span>{' '}
+                      <span className="text-[11px] text-slate-500">
+                        ({entry.purchasedDiamondsUsed}P / {entry.rewardDiamondsUsed}R · {entry.status})
+                      </span>
+                    </div>
+                    <span
+                      className={`font-bold tabular-nums ${
+                        entry.status === 'reversed' ? 'text-rose-500 line-through' : 'text-[#24C58A]'
+                      }`}
+                    >
+                      +${(Number(entry.creatorShareCents || 0) / 100).toFixed(2)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

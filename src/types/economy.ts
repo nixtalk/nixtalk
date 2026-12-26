@@ -470,6 +470,15 @@ export interface WithdrawalRequest {
   paidAt?: any;
 }
 
+/** What a creator may see of their own withdrawal. Internal review and payout fields are left out. */
+export type CreatorVisibleWithdrawal = Omit<
+  WithdrawalRequest,
+  'hasEncryptedDestination' | 'externalPayoutRef' | 'reviewNote' | 'reviewedByUid' | 'idempotencyKey'
+>;
+
+/** What a creator may see of their own application. Internal review fields are left out. */
+export type CreatorVisibleApplication = Omit<CreatorApplication, 'reviewNote' | 'reviewedByUid'>;
+
 export interface EconomyAuditLogEntry {
   id: string;
   actorUid: string;
@@ -640,6 +649,45 @@ export interface SandboxSimulationResult {
   };
 }
 
+/** `false` means the source could not be read, so its values must show as unavailable, never as 0. */
+export interface ReadOnlyAvailabilityMeta {
+  userDocAvailable: boolean;
+  /** Read successfully. A new user has no private record yet, which is a real zero. */
+  privateFinancialAvailable: boolean;
+  configAvailable: boolean;
+  walletBalancesAvailable: boolean;
+  prestigeTierAvailable: boolean;
+  creatorStatusAvailable: boolean;
+  creatorEarningsAvailable: boolean;
+  /** Streak and monthly qualifying days, both stored on the user record. */
+  streakProgressAvailable: boolean;
+  dailyActivityAvailable: boolean;
+  dailyClaimAvailable: boolean;
+  monthlyClaimAvailable: boolean;
+  campaignClaimsAvailable: boolean;
+  /** True only when daily activity and every claim source were read. */
+  rewardsActivityAvailable: boolean;
+  followersCountAvailable: boolean;
+}
+
+export interface EconomyLedgerAvailability {
+  purchasedLedger: boolean;
+  rewardLedger: boolean;
+  creatorLedger: boolean;
+  giftHistory: boolean;
+  orders: boolean;
+  withdrawals: boolean;
+}
+
+export interface ReadOnlyCreatorStudioSummary {
+  application: CreatorVisibleApplication | null;
+  applicationAvailable: boolean;
+  earningsHistory: CreatorEarningLedgerEntry[];
+  earningsHistoryAvailable: boolean;
+  withdrawals: CreatorVisibleWithdrawal[];
+  withdrawalsAvailable: boolean;
+}
+
 export interface EconomySummaryResponse {
   wallet: WalletBalancesSummary;
   rewards: RewardProgressSummary;
@@ -661,4 +709,5 @@ export interface EconomySummaryResponse {
   configVersion: number;
   isAdmin: boolean;
   businessDecisions: BusinessDecisionItem[];
+  readOnlyAvailability?: ReadOnlyAvailabilityMeta;
 }

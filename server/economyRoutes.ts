@@ -18,6 +18,7 @@ import {
   processVerifiedPaymentWebhook,
   recordVerifiedLessonCompletion,
   recordVerifiedShareEvent,
+  resolvePrestigeSettings,
   revealWithdrawalPayoutDestination,
   reviewCreatorApplication,
   sendVirtualGift,
@@ -39,14 +40,68 @@ import {
   simulateSandboxWebhook,
 } from './economySandbox';
 import { UNRESOLVED_BUSINESS_DECISIONS } from '../src/lib/economyConfig';
+import {
+  redactPayoutForAdmin,
+  toCreatorVisibleApplication,
+  toCreatorVisibleWithdrawal,
+} from '../src/lib/payoutPrivacy';
 import type {
   CurrencyCode,
   PaymentAdapterId,
   PaymentProviderId,
+  PrestigeDisplaySettings,
   SandboxSimulationScenario,
   WithdrawalStatus,
 } from '../src/types/economy';
 import { FieldValue } from 'firebase-admin/firestore';
+
+export const ALLOWED_PRESTIGE_SETTING_KEYS = [
+  'showHolderBadge',
+  'showVipBadge',
+  'showCreatorBadge',
+  'showVerifiedBadge',
+  'showPrivateBalanceOnProfile',
+] as const;
+
+const ALLOWED_PRESTIGE_SETTING_SET = new Set<string>(ALLOWED_PRESTIGE_SETTING_KEYS);
+
+export function validateAndParsePrestigePatch(rawBody: unknown): Partial<PrestigeDisplaySettings> {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    throw createEconomyError(
+      400,
+      'Prestige settings payload must be a JSON object.',
+      'invalid_prestige_settings'
+    );
+  }
+  const entries = Object.entries(rawBody as Record<string, unknown>);
+  if (entries.length === 0) {
+    throw createEconomyError(
+      400,
+      'At least one prestige display boolean field is required.',
+      'invalid_prestige_settings'
+    );
+  }
+
+  const patch: Partial<PrestigeDisplaySettings> = {};
+  for (const [key, value] of entries) {
+    if (!ALLOWED_PRESTIGE_SETTING_SET.has(key)) {
+      throw createEconomyError(
+        400,
+        `Unexpected prestige settings field "${key}". Only display preferences are allowed.`,
+        'invalid_prestige_settings'
+      );
+    }
+    if (typeof value !== 'boolean') {
+      throw createEconomyError(
+        400,
+        `Prestige setting "${key}" must be a boolean.`,
+        'invalid_prestige_settings'
+      );
+    }
+    patch[key as keyof PrestigeDisplaySettings] = value;
+  }
+  return patch;
+}
 
 export interface EconomyRoutesDeps {
   app: express.Express;
@@ -65,6 +120,12 @@ export interface EconomyRoutesDeps {
     message: string
   ) => Promise<boolean> | boolean;
   isAdminPermissionDenied: (err: any) => boolean;
+  fetchUserPrestigeDocRest?: (uid: string, idToken: string) => Promise<Record<string, any> | null>;
+  patchUserPrestigeSettingsRest?: (
+    uid: string,
+    idToken: string,
+    prestigeSettings: PrestigeDisplaySettings
+  ) => Promise<void>;
   paymentWebhookSecrets?: Partial<Record<PaymentProviderId, string>>;
   isProduction?: boolean;
 }
@@ -132,6 +193,8 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
     withLock,
     enforceRateLimit,
     isAdminPermissionDenied,
+    fetchUserPrestigeDocRest,
+    patchUserPrestigeSettingsRest,
     paymentWebhookSecrets,
     isProduction,
   } = deps;
@@ -195,7 +258,7 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
         creatorLedger,
         giftHistory,
         orders,
-        withdrawals: withdrawals.map(hidePayoutDetails),
+        withdrawals: withdrawals.map(hidePayoutDetails).map(toCreatorVisibleWithdrawal),
       });
     } catch (err) {
       return handleEconomyRouteError(err, res, isAdminPermissionDenied, 'Failed to fetch ledger history.');
@@ -207,22 +270,55 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
     try {
       const authUser = await requireAuthUser(req, res);
       if (!authUser) return;
-      const db = getDb();
-      if (!db) return res.status(503).json({ error: 'Economy database unavailable.' });
 
-      const body = req.body || {};
-      const sanitized = {
-        showHolderBadge: body.showHolderBadge !== false,
-        showVipBadge: body.showVipBadge !== false,
-        showCreatorBadge: body.showCreatorBadge !== false,
-        showVerifiedBadge: body.showVerifiedBadge !== false,
-        showPrivateBalanceOnProfile: body.showPrivateBalanceOnProfile === true,
+      const patch = validateAndParsePrestigePatch(req.body);
+      const db = getDb();
+      const ownerDocPath = `users/${authUser.uid}`;
+
+      const saveViaOwnerRest = async () => {
+        if (!patchUserPrestigeSettingsRest || !authUser.token) {
+          return null;
+        }
+        const existingData = fetchUserPrestigeDocRest
+          ? await fetchUserPrestigeDocRest(authUser.uid, authUser.token)
+          : null;
+        const nextSettings: PrestigeDisplaySettings = {
+          ...resolvePrestigeSettings(existingData || {}),
+          ...patch,
+        };
+        await patchUserPrestigeSettingsRest(authUser.uid, authUser.token, nextSettings);
+        return nextSettings;
       };
-      await db.doc(`users/${authUser.uid}`).update({
-        prestigeSettings: sanitized,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      return res.json({ success: true, prestigeSettings: sanitized });
+
+      if (!db) {
+        const restSaved = await saveViaOwnerRest();
+        if (restSaved) {
+          return res.json({ success: true, prestigeSettings: restSaved, fallbackMode: 'owner_rest' });
+        }
+        return res.status(503).json({ error: 'Economy database unavailable.' });
+      }
+
+      try {
+        const existingSnap = await db.doc(ownerDocPath).get();
+        const existingData = existingSnap?.exists ? existingSnap.data() || {} : {};
+        const nextSettings: PrestigeDisplaySettings = {
+          ...resolvePrestigeSettings(existingData),
+          ...patch,
+        };
+        await db.doc(ownerDocPath).update({
+          prestigeSettings: nextSettings,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        return res.json({ success: true, prestigeSettings: nextSettings });
+      } catch (adminErr) {
+        if (isAdminPermissionDenied(adminErr)) {
+          const restSaved = await saveViaOwnerRest();
+          if (restSaved) {
+            return res.json({ success: true, prestigeSettings: restSaved, fallbackMode: 'owner_rest' });
+          }
+        }
+        throw adminErr;
+      }
     } catch (err) {
       return handleEconomyRouteError(err, res, isAdminPermissionDenied, 'Failed to update prestige display settings.');
     }
@@ -574,9 +670,9 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
         creatorVerified: summary.wallet.creatorVerified,
         creatorEarnings: summary.wallet.creatorEarnings,
         creatorPolicy: summary.creatorPolicy,
-        application: appDoc.exists ? appDoc.data() : null,
+        application: appDoc.exists ? toCreatorVisibleApplication(authUser.uid, appDoc.data() || {}) : null,
         earningsHistory,
-        withdrawals: withdrawals.map(hidePayoutDetails),
+        withdrawals: withdrawals.map(hidePayoutDetails).map(toCreatorVisibleWithdrawal),
       });
     } catch (err) {
       return handleEconomyRouteError(err, res, isAdminPermissionDenied, 'Failed to load creator studio.');
@@ -715,7 +811,7 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
         limitCount,
       });
       return res.json({
-        applications: rows.map((r: any) => ({ uid: r.uid || r.id, ...r })),
+        applications: rows.map((r: any) => redactPayoutForAdmin({ uid: r.uid || r.id, ...r })),
       });
     } catch (err) {
       return handleEconomyRouteError(err, res, isAdminPermissionDenied, 'Failed to load creator applications.');
@@ -771,7 +867,7 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
         limitCount,
       });
       return res.json({
-        withdrawals: withdrawals.map(hidePayoutDetails),
+        withdrawals: withdrawals.map(hidePayoutDetails).map(redactPayoutForAdmin),
       });
     } catch (err) {
       return handleEconomyRouteError(err, res, isAdminPermissionDenied, 'Failed to load withdrawals.');

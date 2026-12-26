@@ -5,10 +5,13 @@ import type {
   CreatorEarningsSummary,
   CreatorPolicyConfig,
   CreatorStatus,
+  CreatorVisibleApplication,
+  CreatorVisibleWithdrawal,
   CurrencyCode,
   EconomyAnalyticsSnapshot,
   EconomyAuditLogEntry,
   EconomyConfigDocument,
+  EconomyLedgerAvailability,
   EconomySummaryResponse,
   GiftTransactionRecord,
   HolderLevelTier,
@@ -74,7 +77,9 @@ export interface EconomyLedgerResponse {
   creatorLedger: CreatorEarningLedgerEntry[];
   giftHistory: GiftTransactionRecord[];
   orders: PaymentOrder[];
-  withdrawals: WithdrawalRequest[];
+  withdrawals: CreatorVisibleWithdrawal[];
+  /** Set only by the read-only fallback. Server responses are always complete. */
+  availability?: EconomyLedgerAvailability;
 }
 
 export async function fetchEconomyLedger(): Promise<EconomyLedgerResponse> {
@@ -229,9 +234,9 @@ export interface CreatorStudioSummaryResponse {
   creatorVerified: boolean;
   creatorEarnings: CreatorEarningsSummary;
   creatorPolicy: CreatorPolicyConfig;
-  application: CreatorApplication | null;
+  application: CreatorVisibleApplication | null;
   earningsHistory: CreatorEarningLedgerEntry[];
-  withdrawals: WithdrawalRequest[];
+  withdrawals: CreatorVisibleWithdrawal[];
 }
 
 export async function fetchCreatorStudioSummary(): Promise<CreatorStudioSummaryResponse> {
