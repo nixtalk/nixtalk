@@ -7738,12 +7738,10 @@ Rules:
               [senderUid]: {
                 displayName: senderName,
                 photoURL: senderPhotoURL,
-                email: authUser.decoded?.email || '',
               },
               [cleanRecipientUid]: {
                 displayName: recipientData?.displayName || 'Partner',
                 photoURL: recipientData?.photoURL || '',
-                email: recipientData?.email || '',
               },
             },
             adminUids: [],

@@ -263,6 +263,32 @@ export function stripProfilePIIForDiscover(
   return out;
 }
 
+const PUBLIC_BADGE_KEYS = [
+  'creatorStatus',
+  'creatorVerified',
+  'vipTier',
+  'vipTierName',
+  'holderLevel',
+  'holderLevelName',
+] as const;
+
+function claimsPublicBadge(data: Record<string, any>): boolean {
+  return PUBLIC_BADGE_KEYS.some(key => Boolean(data[key]) && data[key] !== 'none');
+}
+
+/** Keeps only badges that the protected document holds. Without that document no badge is shown. */
+export function withConfirmedBadges(
+  publicData: Record<string, any>,
+  protectedData: Record<string, any> | null | undefined
+): Record<string, any> {
+  const confirmed = { ...publicData };
+  for (const key of PUBLIC_BADGE_KEYS) {
+    if (protectedData?.[key] === undefined) delete confirmed[key];
+    else confirmed[key] = protectedData[key];
+  }
+  return confirmed;
+}
+
 export function parseTimestampMs(val: any): number {
   if (!val) return 0;
   if (typeof val === 'number' && Number.isFinite(val)) return val;
@@ -671,6 +697,17 @@ export function registerDiscoverRoutes(deps: DiscoverRoutesDeps): void {
         }
       }
     }
+
+    // A badge seen only in publicProfiles is confirmed against the protected users/{uid} document.
+    const confirmedUids = new Set((usersDocs || []).map(doc => doc.id));
+    await Promise.all(
+      (publicDocs || [])
+        .filter(doc => doc?.id && doc?.data && !confirmedUids.has(doc.id) && claimsPublicBadge(doc.data))
+        .map(async doc => {
+          const snap = await fetchFirestoreDocWithFallback(`users/${doc.id}`, idToken).catch(() => null);
+          byUid.set(doc.id, withConfirmedBadges(byUid.get(doc.id) || doc.data, snap?.exists ? snap.data : null));
+        })
+    );
 
     return Array.from(byUid.entries()).map(([id, data]) => ({ id, data }));
   }

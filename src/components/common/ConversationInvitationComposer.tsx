@@ -19,7 +19,6 @@ interface ConversationInvitationComposerProps {
     uid: string;
     displayName: string;
     photoURL?: string;
-    email?: string;
   };
   permissionDetails?: MessagingPermissionDetails | null;
   compact?: boolean;
@@ -93,13 +92,11 @@ export const ConversationInvitationComposer: React.FC<ConversationInvitationComp
           uid: currentUser.uid,
           displayName: currentUser.displayName || currentUser.name || 'NixTalk Member',
           photoURL: currentUser.photoURL || currentUser.avatar || '',
-          email: currentUser.email || '',
         },
         {
           uid: targetUser.uid,
           displayName: targetUser.displayName,
           photoURL: targetUser.photoURL || '',
-          email: targetUser.email || '',
         },
         message
       );
@@ -149,7 +146,6 @@ export const ConversationInvitationComposer: React.FC<ConversationInvitationComp
         uid: currentUser.uid,
         displayName: currentUser.displayName || currentUser.name || 'NixTalk Member',
         photoURL: currentUser.photoURL || currentUser.avatar || '',
-        email: currentUser.email || '',
       });
       setPendingReceived(null);
       onPermissionChanged?.();

@@ -101,8 +101,8 @@ export const ShareRoomModal: React.FC<ShareRoomModalProps> = ({
         if (!targetUser) continue;
         
         const convId = await getOrCreateDirectConversation(
-            { uid: currentUser.uid, displayName: currentUser.displayName || 'Me', email: currentUser.email || '' },
-            { uid: targetUser.uid, displayName: targetUser.displayName, email: targetUser.email || '' }
+            { uid: currentUser.uid, displayName: currentUser.displayName || 'Me' },
+            { uid: targetUser.uid, displayName: targetUser.displayName }
         );
         
         await sendTextMessage(convId, { uid: currentUser.uid, displayName: currentUser.displayName || 'Me' }, inviteText);

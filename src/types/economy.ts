@@ -201,7 +201,6 @@ export interface EconomyConfigDocument {
   version: number;
   updatedAt: string;
   updatedByUid: string;
-  updatedByEmail?: string;
   isProposedDefault: boolean;
   features: EconomyFeatureFlags;
   packages: DiamondPackage[];

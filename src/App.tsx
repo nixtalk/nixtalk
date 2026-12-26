@@ -579,7 +579,6 @@ function AppContent() {
     avatar: string;
     language: string;
     flag: string;
-    email?: string;
   }) => {
     if (user && targetUser.uid && targetUser.uid !== user.uid) {
       try {
@@ -597,14 +596,12 @@ function AppContent() {
             uid: user.uid,
             displayName: effectiveCurrentUser.displayName || effectiveCurrentUser.name || 'Learner',
             photoURL: effectiveCurrentUser.photoURL || effectiveCurrentUser.avatar || '',
-            email: user.email || '',
             nativeLanguage: effectiveCurrentUser.nativeLanguages?.[0] || 'English',
           },
           {
             uid: targetUser.uid,
             displayName: targetUser.name,
             photoURL: targetUser.avatar,
-            email: targetUser.email || '',
             nativeLanguage: targetUser.language,
           }
         );

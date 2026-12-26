@@ -22,6 +22,8 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from './firebase';
+import { setBlockIndexEntry } from './blockIndex';
+import { removeStoredParticipantEmails, withoutParticipantEmails } from './participantPrivacy';
 import {
   CommunicationPermissionStatus,
   ConversationInvitation,
@@ -108,7 +110,6 @@ export interface FirestoreMessage {
 export interface FirestoreParticipant {
   displayName: string;
   photoURL?: string;
-  email?: string;
   nativeLanguage?: string;
 }
 
@@ -961,8 +962,8 @@ export function getDirectConversationId(uidA: string, uidB: string): string {
  * Fetch or create a direct conversation between two users
  */
 export async function getOrCreateDirectConversation(
-  currentUser: { uid: string; displayName: string; photoURL?: string; email?: string; nativeLanguage?: string },
-  targetUser: { uid: string; displayName: string; photoURL?: string; email?: string; nativeLanguage?: string },
+  currentUser: { uid: string; displayName: string; photoURL?: string; nativeLanguage?: string },
+  targetUser: { uid: string; displayName: string; photoURL?: string; nativeLanguage?: string },
   retentionMode: 'saved' | 'temporary' = 'saved'
 ): Promise<string> {
   if (currentUser.uid === targetUser.uid) {
@@ -989,13 +990,11 @@ export async function getOrCreateDirectConversation(
         [currentUser.uid]: {
           displayName: currentUser.displayName,
           photoURL: currentUser.photoURL || '',
-          email: currentUser.email || '',
           nativeLanguage: currentUser.nativeLanguage || 'English',
         },
         [targetUser.uid]: {
           displayName: targetUser.displayName,
           photoURL: targetUser.photoURL || '',
-          email: targetUser.email || '',
           nativeLanguage: targetUser.nativeLanguage || 'Spanish',
         },
       },
@@ -1024,9 +1023,9 @@ export async function getOrCreateDirectConversation(
  * Create a new group conversation
  */
 export async function createGroupConversation(
-  currentUser: { uid: string; displayName: string; photoURL?: string; email?: string },
+  currentUser: { uid: string; displayName: string; photoURL?: string },
   groupName: string,
-  members: { uid: string; displayName: string; photoURL?: string; email?: string }[],
+  members: { uid: string; displayName: string; photoURL?: string }[],
   topic?: string,
   retentionMode: 'saved' | 'temporary' = 'saved'
 ): Promise<string> {
@@ -1038,7 +1037,6 @@ export async function createGroupConversation(
     [currentUser.uid]: {
       displayName: currentUser.displayName,
       photoURL: currentUser.photoURL || '',
-      email: currentUser.email || '',
     },
   };
   const unreadMap: Record<string, number> = {
@@ -1049,7 +1047,6 @@ export async function createGroupConversation(
     participantsMap[m.uid] = {
       displayName: m.displayName,
       photoURL: m.photoURL || '',
-      email: m.email || '',
     };
     unreadMap[m.uid] = 0;
   });
@@ -1254,12 +1251,10 @@ export async function sendTextMessage(
             [currentUser.uid]: {
               displayName: currentUser.displayName,
               photoURL: currentUser.photoURL || '',
-              email: '',
             },
             [otherUid]: {
               displayName: otherData?.displayName || 'Partner',
               photoURL: otherData?.photoURL || '',
-              email: otherData?.email || '',
             },
           },
           adminUids: [],
@@ -1645,7 +1640,8 @@ export function subscribeToUserConversations(
     snapshot => {
       const convs: FirestoreConversation[] = snapshot.docs.map(d => {
         const data = d.data() as FirestoreConversation;
-        return normalizeConversationRetentionState({ ...data, id: data.id || d.id });
+        void removeStoredParticipantEmails(d.id, data, userId);
+        return normalizeConversationRetentionState({ ...withoutParticipantEmails(data), id: data.id || d.id });
       });
       convs.sort((a, b) => {
         const timeA = a.updatedAt?.toMillis ? a.updatedAt.toMillis() : a.updatedAt?.seconds ? a.updatedAt.seconds * 1000 : 0;
@@ -1678,7 +1674,8 @@ export async function fetchUserConversationsPage(
   const snapshot = await getDocs(q);
   const conversations: FirestoreConversation[] = snapshot.docs.map(d => {
     const data = d.data() as FirestoreConversation;
-    return normalizeConversationRetentionState({ ...data, id: data.id || d.id });
+    void removeStoredParticipantEmails(d.id, data, userId);
+    return normalizeConversationRetentionState({ ...withoutParticipantEmails(data), id: data.id || d.id });
   });
   conversations.sort((a, b) => {
     const timeA = a.updatedAt?.toMillis ? a.updatedAt.toMillis() : a.updatedAt?.seconds ? a.updatedAt.seconds * 1000 : 0;
@@ -2008,6 +2005,7 @@ export async function blockUser(currentUserId: string, targetUid: string): Promi
       blockedUid: targetUid,
       createdAt: serverTimestamp(),
     });
+    await setBlockIndexEntry(currentUserId, targetUid, true);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `users/${currentUserId}/blocks/${targetUid}`);
   }
@@ -2020,6 +2018,7 @@ export async function unblockUser(currentUserId: string, targetUid: string): Pro
   const blockRef = doc(db, 'users', currentUserId, 'blocks', targetUid);
   try {
     await deleteDoc(blockRef);
+    await setBlockIndexEntry(currentUserId, targetUid, false);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `users/${currentUserId}/blocks/${targetUid}`);
   }
@@ -2506,7 +2505,7 @@ function generateInviteCode(length: number = 8): string {
 }
 
 export interface CreateAdvancedGroupParams {
-  currentUser: { uid: string; displayName: string; photoURL?: string; email?: string };
+  currentUser: { uid: string; displayName: string; photoURL?: string };
   name: string;
   topic?: string;
   category?: string;
@@ -2514,7 +2513,7 @@ export interface CreateAdvancedGroupParams {
   targetLanguage?: string;
   languageFlag?: string;
   photoURL?: string;
-  members: { uid: string; displayName: string; photoURL?: string; email?: string }[];
+  members: { uid: string; displayName: string; photoURL?: string }[];
   permissions?: Partial<GroupPermissions>;
   retentionMode?: 'saved' | 'temporary_messages';
   retentionMinutes?: number | null;
@@ -2555,7 +2554,6 @@ export async function createGroupConversationAdvanced(
     [currentUser.uid]: {
       displayName: currentUser.displayName,
       photoURL: currentUser.photoURL || '',
-      email: currentUser.email || '',
     },
   };
   const unreadMap: Record<string, number> = { [currentUser.uid]: 0 };
@@ -2565,7 +2563,6 @@ export async function createGroupConversationAdvanced(
     participantsMap[m.uid] = {
       displayName: m.displayName,
       photoURL: m.photoURL || '',
-      email: m.email || '',
     };
     unreadMap[m.uid] = 0;
     rolesMap[m.uid] = 'member';
@@ -2933,7 +2930,7 @@ export async function getGroupInviteLink(code: string): Promise<GroupInviteLink 
 
 export async function joinGroupViaInviteCode(
   rawCode: string,
-  user: { uid: string; displayName: string; photoURL?: string; email?: string; groupDiscovery?: GroupDiscoverySettings }
+  user: { uid: string; displayName: string; photoURL?: string; groupDiscovery?: GroupDiscoverySettings }
 ): Promise<{
   status: 'joined' | 'already_member' | 'pending_approval';
   conversationId: string;
@@ -3029,7 +3026,6 @@ export async function joinGroupViaInviteCode(
       [`participants.${user.uid}`]: {
         displayName: user.displayName || 'Learner',
         photoURL: user.photoURL || '',
-        email: user.email || '',
       },
       [`roles.${user.uid}`]: 'member',
       [`unreadCounts.${user.uid}`]: 0,

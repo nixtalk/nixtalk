@@ -1,5 +1,6 @@
 {
   "firestore": {
+    "database": "ai-studio-sapphi-b1792f02-a0df-4a85-a64f-e0224692bb41",
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },

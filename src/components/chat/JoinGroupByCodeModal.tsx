@@ -59,7 +59,6 @@ export const JoinGroupByCodeModal: React.FC<JoinGroupByCodeModalProps> = ({
         uid: currentUser.uid,
         displayName: currentUser.displayName || currentUser.name || 'NixTalk Learner',
         photoURL: currentUser.photoURL || currentUser.avatar || '',
-        email: currentUser.email || '',
         groupDiscovery: currentUser.groupDiscovery,
       });
 

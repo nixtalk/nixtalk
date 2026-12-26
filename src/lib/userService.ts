@@ -3,6 +3,7 @@ import {
   getDoc,
   setDoc,
   deleteDoc,
+  deleteField,
   updateDoc,
   serverTimestamp,
   collection,
@@ -204,21 +205,45 @@ const PUBLIC_PROFILE_SAFE_KEYS = new Set<string>([
   'lastActiveAt',
   'isLiveStreaming',
   'currentStreamRoomId',
-  'hoursSpoken',
-  'streakDays',
-  'followersCount',
-  'followingCount',
-  'totalActiveTimeMillis',
+  'prestigeSettings',
+  'onboardingCompleted',
+  'createdAt',
+]);
+
+/**
+ * Badges and counters come only from the protected users/{uid} document. Firestore rules refuse a
+ * public copy that differs from it, so they are never taken from profile state held in the app.
+ */
+export const PUBLIC_BADGE_KEYS = [
   'creatorStatus',
   'creatorVerified',
   'vipTier',
   'vipTierName',
   'holderLevel',
   'holderLevelName',
-  'prestigeSettings',
-  'onboardingCompleted',
-  'createdAt',
-]);
+] as const;
+
+const PUBLIC_COUNTER_KEYS = [
+  'followersCount',
+  'followingCount',
+  'streakDays',
+  'hoursSpoken',
+  'totalActiveTimeMillis',
+] as const;
+
+function buildVerifiedPrestigePatch(protectedUser: Record<string, any>): Record<string, any> {
+  const patch: Record<string, any> = {};
+  for (const key of [...PUBLIC_BADGE_KEYS, ...PUBLIC_COUNTER_KEYS]) {
+    // A value missing from the protected document must also disappear from the public copy.
+    patch[key] = protectedUser[key] === undefined ? deleteField() : protectedUser[key];
+  }
+  return patch;
+}
+
+/** Changes whenever a badge changes, so the app knows when the public copy must be refreshed. */
+export function getBadgeSignature(protectedUser: Record<string, any> | null | undefined): string {
+  return JSON.stringify(PUBLIC_BADGE_KEYS.map(key => protectedUser?.[key] ?? null));
+}
 
 export function buildPublicProfileSyncPayload(
   uid: string,
@@ -267,9 +292,29 @@ export async function syncOwnPublicProfile(
     return;
   }
 
-  const payload = buildPublicProfileSyncPayload(uid, profile);
-  payload.updatedAt = serverTimestamp();
-  await setDoc(pubRef, payload, { merge: true }).catch(() => {});
+  try {
+    const protectedSnap = await getDoc(doc(db, 'users', uid));
+    if (!protectedSnap.exists()) return;
+    await setDoc(
+      pubRef,
+      {
+        ...buildPublicProfileSyncPayload(uid, profile),
+        ...buildVerifiedPrestigePatch(protectedSnap.data()),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('[UserService]: Public profile sync notice:', err);
+  }
+}
+
+/** Firebase Auth holds the account email. Older users/{uid} documents also stored it, readable by others. */
+export async function removeStoredAccountEmail(uid: string, storedUser: Record<string, any>): Promise<void> {
+  if (!uid || !('email' in storedUser)) return;
+  await updateDoc(doc(db, 'users', uid), { email: deleteField() }).catch(err => {
+    console.warn('[UserService]: Stored account email could not be removed:', err);
+  });
 }
 
 export async function cleanupUserDiscoveryOnAccountDeletion(uid: string): Promise<void> {
@@ -298,7 +343,8 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      return { id: snap.id, ...snap.data() } as UserProfile;
+      const { email: _email, ...visible } = snap.data() as Record<string, any>;
+      return { id: snap.id, ...visible } as UserProfile;
     }
     return null;
   } catch (err) {
@@ -313,9 +359,10 @@ export async function updateUserProfile(
 ): Promise<void> {
   if (!uid) return;
   const ref = doc(db, 'users', uid);
+  const { email: _email, ...storable } = data;
   try {
     await updateDoc(ref, {
-      ...data,
+      ...storable,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

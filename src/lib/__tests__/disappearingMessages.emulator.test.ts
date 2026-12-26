@@ -98,8 +98,8 @@ describe.skipIf(!hasEmulator)(
     });
 
     test('Full ON -> Duration Change -> OFF -> Reopen lifecycle with live two-account sync & rules enforcement', async () => {
-      const aliceCtx = testEnv.authenticatedContext('alice');
-      const bobCtx = testEnv.authenticatedContext('bob');
+      const aliceCtx = testEnv.authenticatedContext('alice', { email_verified: true });
+      const bobCtx = testEnv.authenticatedContext('bob', { email_verified: true });
       const aliceDb = aliceCtx.firestore();
       const bobDb = bobCtx.firestore();
 
@@ -493,8 +493,8 @@ describe.skipIf(!hasEmulator)(
         });
       });
 
-      const aliceDb = testEnv.authenticatedContext('alice').firestore();
-      const bobDb = testEnv.authenticatedContext('bob').firestore();
+      const aliceDb = testEnv.authenticatedContext('alice', { email_verified: true }).firestore();
+      const bobDb = testEnv.authenticatedContext('bob', { email_verified: true }).firestore();
 
       // Member Bob cannot toggle Disappearing Messages
       await assertFails(
@@ -549,8 +549,8 @@ describe.skipIf(!hasEmulator)(
         });
       });
 
-      const aliceDb = testEnv.authenticatedContext('alice').firestore();
-      const bobDb = testEnv.authenticatedContext('bob').firestore();
+      const aliceDb = testEnv.authenticatedContext('alice', { email_verified: true }).firestore();
+      const bobDb = testEnv.authenticatedContext('bob', { email_verified: true }).firestore();
 
       // 1. While in temporary_messages retention mode with an ended session, rules lock message creation
       await assertFails(
@@ -661,7 +661,7 @@ describe.skipIf(!hasEmulator)(
         });
       });
 
-      const aliceDb = testEnv.authenticatedContext('alice').firestore();
+      const aliceDb = testEnv.authenticatedContext('alice', { email_verified: true }).firestore();
       const offNotice = buildDisappearingSystemNoticeText({
         actorName: 'Alice',
         prevEnabled: true,

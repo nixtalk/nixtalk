@@ -43,7 +43,6 @@ export interface InvitationActorProfile {
   uid: string;
   displayName: string;
   photoURL?: string;
-  email?: string;
   nativeLanguage?: string;
 }
 
@@ -559,12 +558,10 @@ export async function acceptConversationInvitation(
           [resolvedSenderId]: {
             displayName: resolvedSenderName,
             photoURL: resolvedSenderAvatar,
-            email: '',
           },
           [resolvedRecipientId]: {
             displayName: acceptorName,
             photoURL: acceptorAvatar,
-            email: acceptor.email || '',
           },
         },
         adminUids: [],

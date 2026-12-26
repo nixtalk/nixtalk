@@ -159,10 +159,58 @@ service cloud.firestore {
         );
     }
 
+    // Emails belong to Firebase Auth only. An entry may keep an old email until cleanup, but none can be added.
+    function hasNoNewParticipantEmail(before, after, uid) {
+      let previous = before.get(['participants', uid, 'email'], '');
+      return after.get(['participants', uid, 'email'], '') in ['', previous];
+    }
+
+    // The signed-in user may change their own participant entry and no one else's.
+    function changesOnlyOwnParticipantEntry(before, after) {
+      return after.get('participants', {}).diff(before.get('participants', {}))
+        .affectedKeys().hasOnly([request.auth.uid]);
+    }
+
+    // In a direct chat the only change allowed on the partner's entry is removing a stored email.
+    function changesDirectParticipantsSafely(before, after) {
+      let partner = before.participantUids[0] == request.auth.uid ? before.participantUids[1] : before.participantUids[0];
+      return after.participants.diff(before.get('participants', {}))
+          .affectedKeys().hasOnly([request.auth.uid, partner]) &&
+        after.participants.get(partner, {}).diff(before.get(['participants', partner], {}))
+          .affectedKeys().hasOnly(['email']) &&
+        hasNoNewParticipantEmail(before, after, request.auth.uid) &&
+        hasNoNewParticipantEmail(before, after, partner);
+    }
+
+    // blockedByIndex/{uid} lists who blocked that user, so one read covers a group of any size.
+    function isBlockedByAnyOf(uidSet) {
+      return exists(/databases/$(database)/documents/blockedByIndex/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/blockedByIndex/$(request.auth.uid)).data.get('uids', {}).keys().toSet().hasAny(uidSet);
+    }
+
+    function addedParticipants(before, after) {
+      return after.participantUids.toSet().difference(before.participantUids.toSet());
+    }
+
+    // Joining by invite code adds the joiner as an ordinary member and changes nothing else.
+    function isPlainSelfJoin(before, after) {
+      return after.diff(before).affectedKeys().hasOnly([
+          'participantUids', 'participants', 'roles', 'unreadCounts', 'lastMessage', 'lastMessageTime', 'updatedAt'
+        ]) &&
+        after.participantUids.hasAll(before.participantUids) &&
+        changesOnlyOwnParticipantEntry(before, after) &&
+        hasNoNewParticipantEmail(before, after, request.auth.uid) &&
+        after.get('roles', {}).diff(before.get('roles', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+        after.get(['roles', request.auth.uid], 'member') == 'member' &&
+        after.get('unreadCounts', {}).diff(before.get('unreadCounts', {})).affectedKeys().hasOnly([request.auth.uid]);
+    }
+
     function isAllowedGroupParticipantUpdate(convData) {
       let diffKeys = incoming().diff(convData).affectedKeys();
       let isLeaving = !(request.auth.uid in incoming().participantUids) &&
         incoming().participantUids.size() == convData.participantUids.size() - 1 &&
+        convData.participantUids.hasAll(incoming().participantUids) &&
+        incoming().get('adminUids', []).toSet() == convData.get('adminUids', []).toSet().difference([request.auth.uid].toSet()) &&
         diffKeys.hasOnly(['participantUids', 'adminUids', 'lastMessage', 'lastMessageTime', 'updatedAt']);
       let isGroupInfoEdit = diffKeys.hasOnly(['name', 'topic', 'category', 'description', 'targetLanguage', 'updatedAt']) &&
         ('permissions' in convData) && convData.permissions is map &&
@@ -172,7 +220,11 @@ service cloud.firestore {
         'participantUids', 'roles', 'permissions', 'ownerId', 'adminUids',
         'activeInviteCode', 'retentionMode', 'retentionMinutes', 'retentionPolicy', 'temporarySession',
         'name', 'topic', 'category', 'description', 'targetLanguage'
-      ]);
+      ]) &&
+        (!('participants' in diffKeys) || (
+          changesOnlyOwnParticipantEntry(convData, incoming()) &&
+          hasNoNewParticipantEmail(convData, incoming(), request.auth.uid)
+        ));
       return isLeaving || isGroupInfoEdit || isRegularParticipantUpdate;
     }
 
@@ -615,7 +667,7 @@ service cloud.firestore {
         (!('streakDays' in data) || (data.streakDays is number && data.streakDays == 0)) &&
         (!('followersCount' in data) || (data.followersCount is number && data.followersCount == 0)) &&
         (!('followingCount' in data) || (data.followingCount is number && data.followingCount == 0)) &&
-        (!('email' in data) || data.email == '' || (request.auth.token.email != null && data.email == request.auth.token.email)) &&
+        (!('email' in data) || data.email == '') &&
         (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
         (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
         (!('nativeLanguageCode' in data) || (data.nativeLanguageCode is string && data.nativeLanguageCode.size() >= 2 && data.nativeLanguageCode.size() <= 16)) &&
@@ -662,6 +714,20 @@ service cloud.firestore {
         (!('interests' in data) || data.interests is list);
     }
 
+    // Badges are copies of the protected users/{uid} values and can never differ from them. Activity counters
+    // change often, so they are compared only when a write changes them.
+    function hasOnlyVerifiedPrestige(data, before, userId) {
+      let badgeKeys = data.keys().toSet().intersection([
+        'creatorStatus', 'creatorVerified', 'vipTier', 'vipTierName', 'holderLevel', 'holderLevelName'
+      ].toSet());
+      let changedCounterKeys = data.diff(before).affectedKeys().intersection(data.keys().toSet()).intersection([
+        'followersCount', 'followingCount', 'streakDays', 'hoursSpoken', 'totalActiveTimeMillis'
+      ].toSet());
+      let claimedKeys = badgeKeys.union(changedCounterKeys);
+      return claimedKeys.size() == 0 ||
+        data.diff(get(/databases/$(database)/documents/users/$(userId)).data).unchangedKeys().hasAll(claimedKeys);
+    }
+
     match /publicProfiles/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (
         resource == null ||
@@ -672,14 +738,22 @@ service cloud.firestore {
         isAdmin() ||
         (existing().profileVisibility in ['public', 'partners'] && request.query.limit <= 60)
       );
-      allow create, update: if isOwner(userId) &&
+      allow create: if isOwner(userId) &&
         isValidId(userId) &&
-        isValidPublicProfileDoc(incoming(), userId);
+        isValidPublicProfileDoc(incoming(), userId) &&
+        hasOnlyVerifiedPrestige(incoming(), {}, userId);
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidPublicProfileDoc(incoming(), userId) &&
+        hasOnlyVerifiedPrestige(incoming(), existing(), userId);
       allow delete: if isOwner(userId) && isValidId(userId);
     }
 
     match /users/{userId} {
-      allow get: if isSignedIn();
+      // Rules cannot hide one field, so a document that still holds an email is readable by its owner and admins only.
+      allow get: if isOwner(userId) || isAdmin() || (isSignedIn() && (
+        resource == null || resource.data.get('email', '') == ''
+      ));
       allow list: if isAdmin();
 
       allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfileCreate(incoming(), userId);
@@ -711,7 +785,12 @@ service cloud.firestore {
         (!('autoTranslateMessages' in incoming()) || incoming().autoTranslateMessages is bool) &&
         (!('chatWallpaperDefault' in incoming()) || isValidWallpaperToken(incoming().chatWallpaperDefault)) &&
         (!('chatWallpaperDim' in incoming()) || (incoming().chatWallpaperDim is number && incoming().chatWallpaperDim >= 0 && incoming().chatWallpaperDim <= 40)) &&
-        (!('email' in incoming().diff(existing()).affectedKeys()) || (request.auth.token.email != null && incoming().email == request.auth.token.email));
+        (!('email' in incoming().diff(existing()).affectedKeys()) || incoming().get('email', '') == '') &&
+        // The client counts its own follows one at a time; the server later writes the exact total.
+        (!('followingCount' in incoming().diff(existing()).affectedKeys()) || (
+          incoming().followingCount is int && incoming().followingCount >= 0 &&
+          incoming().followingCount - existing().get('followingCount', 0) in [-1, 1]
+        ));
 
       match /privacy/{settingId} {
         allow list: if isOwner(userId);
@@ -911,6 +990,19 @@ service cloud.firestore {
       }
     }
 
+    // Nobody can read this, because it would tell users who blocked them. Each blocker controls only their own entry.
+    match /blockedByIndex/{blockedUid} {
+      allow read, delete: if false;
+      allow create: if isSignedIn() && isValidId(blockedUid) && blockedUid != request.auth.uid &&
+        incoming().keys().hasOnly(['uids']) &&
+        incoming().get('uids', {}).keys().hasOnly([request.auth.uid]) &&
+        incoming().get(['uids', request.auth.uid], true) == true;
+      allow update: if isSignedIn() && isValidId(blockedUid) && blockedUid != request.auth.uid &&
+        incoming().keys().hasOnly(['uids']) &&
+        incoming().get('uids', {}).diff(existing().get('uids', {})).affectedKeys().hasOnly([request.auth.uid]) &&
+        incoming().get(['uids', request.auth.uid], true) == true;
+    }
+
     match /profilePhotos/{userId} {
       allow get: if true;
       allow list: if false;
@@ -1065,10 +1157,14 @@ service cloud.firestore {
             (incoming().wallpaperBy.keys().hasOnly([request.auth.uid]) &&
              isValidWallpaperToken(incoming().wallpaperBy[request.auth.uid]))
           )
-        )) && (
-          (incoming().isGroup == true && incoming().participantUids.size() >= 3) ||
+        )) &&
+        hasNoNewParticipantEmail({}, incoming(), request.auth.uid) && (
+          (incoming().isGroup == true && incoming().participantUids.size() >= 3 &&
+           !isBlockedByAnyOf(incoming().participantUids.toSet())) ||
           (incoming().isGroup == false &&
            incoming().participantUids.size() == 2 &&
+           hasNoNewParticipantEmail({}, incoming(), incoming().participantUids[0]) &&
+           hasNoNewParticipantEmail({}, incoming(), incoming().participantUids[1]) &&
            canMessage(incoming().participantUids[0] == request.auth.uid ? incoming().participantUids[1] : incoming().participantUids[0]))
         );
       allow update: if isSignedIn() &&
@@ -1080,14 +1176,20 @@ service cloud.firestore {
           (existing().isGroup == false &&
            ('participantUids' in existing()) &&
            request.auth.uid in existing().participantUids &&
-           incoming().participantUids == existing().participantUids && (
+           incoming().participantUids == existing().participantUids &&
+           // Most updates touch neither map nor members, so these checks run only when needed. Firestore stops
+           // a request after 1000 evaluated expressions.
+           (incoming().get('participants', {}) == existing().get('participants', {}) ||
+            changesDirectParticipantsSafely(existing(), incoming())) && (
              !('lastMessage' in incoming().diff(existing()).affectedKeys()) ||
              canMessage(existing().participantUids[0] == request.auth.uid ? existing().participantUids[1] : existing().participantUids[0])
            )) ||
           // Tier 2: Group admin governance (roles, permissions, invites, retention, session, approvals/removals)
           (existing().isGroup == true &&
            isGroupAdminDoc(existing()) &&
-           incoming().participantUids.size() >= 1) ||
+           incoming().participantUids.size() >= 1 &&
+           (incoming().participantUids == existing().participantUids ||
+            !isBlockedByAnyOf(addedParticipants(existing(), incoming())))) ||
           // Tier 3: Group regular participant messaging, read status, per-user preferences, or leaving
           (existing().isGroup == true &&
            request.auth.uid in existing().participantUids &&
@@ -1097,6 +1199,7 @@ service cloud.firestore {
            !(request.auth.uid in existing().participantUids) &&
            request.auth.uid in incoming().participantUids &&
            incoming().participantUids.size() == existing().participantUids.size() + 1 &&
+           isPlainSelfJoin(existing(), incoming()) &&
            (!('permissions' in existing()) || !('whoCanJoin' in existing().permissions) || existing().permissions.whoCanJoin != 'invite_only') &&
            ('activeInviteCode' in existing()) && existing().activeInviteCode != null &&
            getAfter(/databases/$(database)/documents/groupInvites/$(existing().activeInviteCode)).data.usesCount ==

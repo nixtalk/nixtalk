@@ -18,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { UserProfile } from '../types';
+import { setBlockIndexEntry } from './blockIndex';
 
 const followerCountRefreshListeners = new Map<string, Set<() => void>>();
 
@@ -255,6 +256,7 @@ export async function blockUser(
       blockedName: String(targetName || 'User').slice(0, 120),
       createdAt: serverTimestamp(),
     });
+    await setBlockIndexEntry(currentUid, targetUid, true);
 
     // Unfollow and detach reciprocal follower entry automatically
     await unfollowUser(currentUid, targetUid).catch(() => {});
@@ -270,6 +272,7 @@ export async function unblockUser(currentUid: string, targetUid: string): Promis
   const blockRef = doc(db, 'users', currentUid, 'blocks', targetUid);
   try {
     await deleteDoc(blockRef);
+    await setBlockIndexEntry(currentUid, targetUid, false);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `users/${currentUid}/blocks/${targetUid}`);
   }

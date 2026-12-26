@@ -198,7 +198,6 @@ export const GroupCreationWizardModal: React.FC<GroupCreationWizardModalProps> =
           uid: currentUser.uid,
           displayName: currentUser.displayName || currentUser.name || 'NixTalk Member',
           photoURL: currentUser.photoURL || currentUser.avatar || '',
-          email: currentUser.email || '',
         },
         name: name.trim(),
         topic: topic.trim() || `${targetLanguage} Practice`,

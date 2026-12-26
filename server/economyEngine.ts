@@ -339,6 +339,14 @@ export async function isAuthorizedAdmin(
   return false;
 }
 
+/**
+ * Every signed-in user can read economyConfigs/current, so it never names an admin's email.
+ * The admin-only economyAuditLogs record keeps it.
+ */
+function removeAdminEmailFromConfig(config: Record<string, any>): void {
+  delete config.updatedByEmail;
+}
+
 export async function getEffectiveEconomyConfig(db: any): Promise<EconomyConfigDocument> {
   if (!db) return lockWithdrawalSettings(DEFAULT_ECONOMY_CONFIG);
   try {
@@ -4049,11 +4057,13 @@ export async function reviewCreatorApplication(params: {
   } = params;
   const appRef = db.doc(`creatorApplications/${targetUid}`);
   const userRef = db.doc(`users/${targetUid}`);
+  const publicProfileRef = db.doc(`publicProfiles/${targetUid}`);
 
   await db.runTransaction(async (tx: any) => {
-    const [appDoc, { userDoc, mergedData }] = await Promise.all([
+    const [appDoc, { userDoc, mergedData }, publicProfileDoc] = await Promise.all([
       tx.get(appRef),
       readUserAndFinancialData(tx, db, targetUid),
+      tx.get(publicProfileRef),
     ]);
     if (!userDoc.exists) {
       throw createEconomyError(404, 'Target user not found.');
@@ -4115,6 +4125,14 @@ export async function reviewCreatorApplication(params: {
       creatorVerified: verified,
       updatedAt: FieldValue.serverTimestamp(),
     });
+    // Discovery shows the public copy, so a suspended creator must lose that badge at the same moment.
+    if (publicProfileDoc?.exists) {
+      tx.update(publicProfileRef, {
+        creatorStatus: nextStatus,
+        creatorVerified: verified,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
 
     const auditRef = db.collection('economyAuditLogs').doc();
     tx.set(auditRef, {
@@ -4618,8 +4636,8 @@ export async function updateEconomyConfiguration(params: {
       version: nextVersion,
       updatedAt: new Date().toISOString(),
       updatedByUid: actorUid,
-      updatedByEmail: actorEmail,
     };
+    removeAdminEmailFromConfig(nextConfig);
 
     const historyRef = db.doc(`economyConfigHistory/v_${current.version}`);
     const currentRef = db.doc('economyConfigs/current');
@@ -5211,8 +5229,8 @@ export async function createEconomyPlan(params: {
       version: nextVersion,
       updatedAt: new Date().toISOString(),
       updatedByUid: actorUid,
-      updatedByEmail: actorEmail,
     };
+    removeAdminEmailFromConfig(nextConfig);
 
     const historyRef = db.doc(`economyConfigHistory/v_${current.version}`);
     const currentRef = db.doc('economyConfigs/current');
@@ -5329,8 +5347,8 @@ export async function updateEconomyPlan(params: {
       version: nextVersion,
       updatedAt: new Date().toISOString(),
       updatedByUid: actorUid,
-      updatedByEmail: actorEmail,
     };
+    removeAdminEmailFromConfig(nextConfig);
 
     const historyRef = db.doc(`economyConfigHistory/v_${current.version}`);
     const currentRef = db.doc('economyConfigs/current');
