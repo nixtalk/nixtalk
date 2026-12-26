@@ -16,6 +16,7 @@ import type {
   RoomDisconnectCallbackParams,
 } from './src/lib/realtimeWs';
 import firebaseConfig from './firebase-applet-config.json';
+import { isPreviewFinancialEnabled } from './server/previewFinancial/config';
 
 dotenv.config();
 
@@ -7177,6 +7178,23 @@ Rules:
     paymentWebhookSecrets: options.paymentWebhookSecrets,
     isProduction,
   });
+
+  if (isPreviewFinancialEnabled(isProduction)) {
+    const [{ isAuthorizedAdmin }, previewFinancial] = await Promise.all([
+      import('./server/economyEngine'),
+      import('./server/previewFinancial/previewFinancialRoutes'),
+    ]);
+    const services = previewFinancial.createPreviewFinancialServices();
+    previewFinancial.registerPreviewFinancialRoutes({
+      app,
+      services,
+      getNow,
+      requireAuthUser,
+      isAdmin: user => isAuthorizedAdmin(getDb(), user),
+      enforceRateLimit,
+    });
+    if (!options.disableBackgroundWorkers) previewFinancial.startWebhookRetries(services.subscriptions);
+  }
 
   registerDiscoverRoutes({
     app,
