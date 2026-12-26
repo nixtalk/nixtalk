@@ -8,6 +8,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const fake = vi.hoisted(() => ({
   docs: new Map<string, Record<string, any>>(),
   denied: new Set<string>(),
+  /** Paths that Firestore cannot reach, so it answers from the local cache. */
+  cached: new Set<string>(),
+  unreachable: new Set<string>(),
   missingIndexes: new Set<string>(),
   queries: [] as Array<{ path: string; ordered: boolean; limit: number }>,
 }));
@@ -27,7 +30,10 @@ vi.mock('firebase/firestore', async importOriginal => {
     getDoc: async (ref: any) => {
       if (fake.denied.has(ref.path)) throw failure('permission-denied');
       const data = fake.docs.get(ref.path);
-      return { exists: () => data !== undefined, data: () => data };
+      const fromCache = fake.cached.has(ref.path);
+      // As in the SDK: a missing document is an error while offline, a missing list is not.
+      if (fake.unreachable.has(ref.path) || (fromCache && !data)) throw failure('unavailable');
+      return { exists: () => data !== undefined, data: () => data, metadata: { fromCache } };
     },
     getDocs: async ({ path, constraints }: any) => {
       const order = constraints.find((c: any) => c.kind === 'orderBy');
@@ -35,6 +41,7 @@ vi.mock('firebase/firestore', async importOriginal => {
       const max = constraints.find((c: any) => c.kind === 'limit').count;
       fake.queries.push({ path, ordered: Boolean(order), limit: max });
       if (fake.denied.has(path)) throw failure('permission-denied');
+      if (fake.unreachable.has(path)) throw failure('unavailable');
       if (order && filter && fake.missingIndexes.has(path)) throw failure('failed-precondition');
       let rows = [...fake.docs]
         .filter(([key]) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/'))
@@ -47,7 +54,10 @@ vi.mock('firebase/firestore', async importOriginal => {
         rows.sort((a, b) => toMs(a.data[order.field]) - toMs(b.data[order.field]));
         if (order.direction === 'desc') rows.reverse();
       }
-      return { docs: rows.slice(0, max).map(row => ({ id: row.id, data: () => row.data })) };
+      return {
+        docs: rows.slice(0, max).map(row => ({ id: row.id, data: () => row.data })),
+        metadata: { fromCache: fake.cached.has(path) },
+      };
     },
   };
 });
@@ -88,6 +98,8 @@ const rewardsElement = async () =>
 beforeEach(() => {
   fake.docs.clear();
   fake.denied.clear();
+  fake.cached.clear();
+  fake.unreachable.clear();
   fake.missingIndexes.clear();
   fake.queries.length = 0;
   fake.docs.set(USER, {
@@ -438,5 +450,125 @@ describe('L1: creators do not receive internal fields', () => {
     expect(Object.keys(visible).filter(key => !(CREATOR_VISIBLE_APPLICATION_KEYS as readonly string[]).includes(key))).toEqual([]);
     for (const key of Object.keys(internal)) expect(visible).not.toHaveProperty(key);
     expect(visible.uid).toBe('alice');
+  });
+});
+
+describe('N1: only results confirmed by the server count', () => {
+  const CAMPAIGNS = 'users/alice/campaignClaims';
+  const WITHDRAWALS = 'withdrawalRequests';
+  const EARNINGS = 'users/alice/creatorEarningsLedger';
+  const lists = [
+    ['purchasedLedger', 'users/alice/purchasedDiamondLedger'],
+    ['rewardLedger', 'users/alice/rewardDiamondLedger'],
+    ['creatorLedger', EARNINGS],
+    ['giftHistory', 'users/alice/giftHistory'],
+    ['orders', 'diamondOrders'],
+    ['withdrawals', WITHDRAWALS],
+  ] as const;
+  const addRecord = (path: string) =>
+    fake.docs.set(`${path}/r1`, { uid: 'alice', creatorUid: 'alice', status: 'paid', createdAt: { seconds: 1 } });
+  const renderStudio = async () =>
+    render(
+      React.createElement(CreatorReadOnlyFallback, {
+        readOnlyStudio: await fetchReadOnlyCreatorStudioSummary('alice'),
+      })
+    );
+
+  it.each(lists)('keeps a server-confirmed empty %s as a real empty list', async key => {
+    const ledger = await fetchReadOnlyEconomyLedger('alice');
+    expect([ledger[key], ledger.availability?.[key]]).toEqual([[], true]);
+  });
+
+  it.each(lists)('marks an empty cached %s as unavailable, and no other list', async (key, path) => {
+    fake.cached.add(path);
+    const { availability } = await fetchReadOnlyEconomyLedger('alice');
+    for (const [other] of lists) expect(availability?.[other]).toBe(other !== key);
+  });
+
+  it.each(lists)('does not show cached %s records as current', async (key, path) => {
+    addRecord(path);
+    expect((await fetchReadOnlyEconomyLedger('alice'))[key]).toHaveLength(1);
+    fake.cached.add(path);
+    const ledger = await fetchReadOnlyEconomyLedger('alice');
+    expect([ledger[key], ledger.availability?.[key]]).toEqual([[], false]);
+  });
+
+  it.each(['denied', 'unreachable', 'cached'] as const)('says withdrawals and earnings could not be loaded when %s', async cause => {
+    fake[cause].add(WITHDRAWALS).add(EARNINGS);
+    const studio = await fetchReadOnlyCreatorStudioSummary('alice');
+    expect([studio.withdrawalsAvailable, studio.earningsHistoryAvailable]).toEqual([false, false]);
+    const text = await renderStudio();
+    expect(text).toContain('Withdrawal history could not be loaded');
+    expect(text).toContain('Creator earnings statement could not be loaded');
+    expect(text).not.toContain('No withdrawal requests on record');
+    expect(text).not.toContain('No creator gift earnings recorded yet');
+  });
+
+  it('still says that there are no withdrawals when the server confirms it', async () => {
+    const text = await renderStudio();
+    expect(text).toContain('No withdrawal requests on record');
+    expect(text).toContain('No creator gift earnings recorded yet');
+  });
+
+  it('checks the cache marker on the path used while an index is missing', async () => {
+    fake.missingIndexes.add(WITHDRAWALS);
+    addRecord(WITHDRAWALS);
+    expect((await fetchReadOnlyCreatorStudioSummary('alice')).withdrawalsAvailable).toBe(true);
+    fake.cached.add(WITHDRAWALS);
+    const studio = await fetchReadOnlyCreatorStudioSummary('alice');
+    expect([studio.withdrawalsAvailable, studio.withdrawals]).toEqual([false, []]);
+  });
+
+  it('shows a campaign as unclaimed or claimed only when the server confirms it', async () => {
+    const [first] = (await loadSummary()).campaigns;
+    let text = render(await rewardsElement());
+    expect(text).toContain(`+${first.rewardDiamonds} 💎`);
+    expect(text).not.toContain('|Claimed|');
+
+    fake.docs.set(`${CAMPAIGNS}/${first.id}`, { campaignId: first.id });
+    text = render(await rewardsElement());
+    expect(text).toContain('|Claimed|');
+  });
+
+  it.each([
+    ['cached and empty', 'cached', false],
+    ['cached with a claim', 'cached', true],
+    ['refused', 'denied', true],
+    ['unreachable', 'unreachable', true],
+  ] as const)('never offers a campaign when its claims are %s', async (_label, cause, hasClaim) => {
+    const { campaigns } = await loadSummary();
+    if (hasClaim) fake.docs.set(`${CAMPAIGNS}/${campaigns[0].id}`, { campaignId: campaigns[0].id });
+    fake[cause].add(CAMPAIGNS);
+
+    const { rewards, readOnlyAvailability } = await loadSummary();
+    expect(readOnlyAvailability?.campaignClaimsAvailable).toBe(false);
+    expect(readOnlyAvailability?.rewardsActivityAvailable).toBe(false);
+    expect(rewards.claimedCampaignIds).toEqual([]);
+    const text = render(await rewardsElement());
+    expect(text.match(/Claim status unavailable/g)).toHaveLength(campaigns.length);
+    for (const campaign of campaigns) expect(text).not.toContain(`|+${campaign.rewardDiamonds} 💎|`);
+  });
+
+  it('keeps wallet balances exact while only the lists are cached', async () => {
+    for (const [, path] of lists) fake.cached.add(path);
+    fake.cached.add(CAMPAIGNS);
+    const { wallet, readOnlyAvailability } = await loadSummary();
+    expect([wallet.purchasedDiamondsBalance, wallet.rewardDiamondsBalance, wallet.spendableDiamondBalance]).toEqual([5000, 25, 5025]);
+    expect(readOnlyAvailability?.walletBalancesAvailable).toBe(true);
+  });
+
+  it.each(['cached', 'unreachable'] as const)('shows no balance from a private record that is %s', async cause => {
+    fake[cause].add(FINANCIAL);
+    expect((await loadSummary()).readOnlyAvailability?.walletBalancesAvailable).toBe(false);
+    const text = await renderWallet();
+    expect(text).not.toContain('5,025');
+    expect(text).not.toMatch(/\|\s*0( 💎)?\s*\|/);
+  });
+
+  it('does not offer a daily claim from a cached activity record', async () => {
+    expect((await loadSummary()).rewards.dailyEligible).toBe(true);
+    fake.cached.add('users/alice/dailyActivity/2026-05-15');
+    const { rewards, readOnlyAvailability } = await loadSummary();
+    expect([rewards.dailyEligible, readOnlyAvailability?.dailyActivityAvailable]).toEqual([false, false]);
   });
 });

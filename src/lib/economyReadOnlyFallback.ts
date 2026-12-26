@@ -33,12 +33,19 @@ import type {
   VipTierId,
 } from '../types/economy';
 
+/** Firestore's own marker: true when the result came from the local cache, not the server. */
+interface ReadOnlySnapshotMetadata {
+  fromCache: boolean;
+}
+
 export interface ReadOnlyDocSnapshot {
+  metadata?: ReadOnlySnapshotMetadata;
   exists: () => boolean;
   data: () => Record<string, any> | undefined;
 }
 
 export interface ReadOnlyQuerySnapshot {
+  metadata?: ReadOnlySnapshotMetadata;
   docs: Array<{
     id: string;
     data: () => Record<string, any> | undefined;
@@ -98,7 +105,7 @@ async function readNewestByOwner(
     const newest = [...all.docs]
       .sort((a, b) => toMillis(b.data()?.createdAt) - toMillis(a.data()?.createdAt))
       .slice(0, limitCount);
-    return { docs: newest };
+    return { docs: newest, metadata: all.metadata };
   }
 }
 
@@ -176,12 +183,20 @@ function resolveBalances(data: Record<string, any>) {
   return { purchased, reward, legacy, spendable: purchased + reward + legacy };
 }
 
+/**
+ * While Firestore is unreachable, a list query does not fail: it returns whatever the local cache
+ * holds, often nothing. Only a result confirmed by the server may count as data or as empty.
+ */
+function isServerConfirmed(snap: { metadata?: ReadOnlySnapshotMetadata }): boolean {
+  return snap.metadata?.fromCache !== true;
+}
+
 async function safeReadDoc(
   fn: () => Promise<ReadOnlyDocSnapshot | null>
 ): Promise<{ readable: boolean; snap: ReadOnlyDocSnapshot | null }> {
   try {
     const snap = await fn();
-    if (!snap) return { readable: false, snap: null };
+    if (!snap || !isServerConfirmed(snap)) return { readable: false, snap: null };
     return { readable: true, snap };
   } catch {
     return { readable: false, snap: null };
@@ -193,7 +208,7 @@ async function safeReadDocs(
 ): Promise<{ readable: boolean; docs: Array<{ id: string; data: Record<string, any> }> }> {
   try {
     const snap = await fn();
-    if (!snap || !Array.isArray(snap.docs)) {
+    if (!snap || !isServerConfirmed(snap) || !Array.isArray(snap.docs)) {
       return { readable: false, docs: [] };
     }
     return {
