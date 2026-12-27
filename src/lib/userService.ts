@@ -17,8 +17,10 @@ import {
   UserProfile,
 } from '../types';
 import { PRIVATE_FINANCIAL_FIELDS } from './economyConfig';
-import { isExcludedLegacyCategory } from '../data/categories';
 import { readVisibleProfile, saveRestrictedProfileFields, splitProfileByAudience } from './profileAccess';
+import { BADGE_CHECK_VERSION, buildPublicProfileSyncPayload, PUBLIC_BADGE_KEYS, PUBLIC_COUNTER_KEYS } from './publicProfilePayload';
+
+export { buildPublicProfileSyncPayload, PUBLIC_BADGE_KEYS };
 
 export const DEFAULT_FIELD_VISIBILITY: Required<ProfileFieldVisibilitySettings> = {
   bio: 'everyone',
@@ -180,58 +182,6 @@ export function filterProfileByFieldVisibility(
   return { profile: filtered, visibleFields };
 }
 
-const PUBLIC_PROFILE_SAFE_KEYS = new Set<string>([
-  'uid',
-  'displayName',
-  'username',
-  'photoURL',
-  'avatar',
-  'bio',
-  'gender',
-  'nativeLanguages',
-  'learningLanguages',
-  'nativeLanguageCode',
-  'targetLanguageCode',
-  'proficiencyLevels',
-  'learningGoals',
-  'interests',
-  'countryCode',
-  'countryName',
-  'countryFlag',
-  'profileVisibility',
-  'fieldVisibility',
-  'groupDiscovery',
-  'showOnlineStatus',
-  'isOnline',
-  'lastActiveAt',
-  'isLiveStreaming',
-  'currentStreamRoomId',
-  'prestigeSettings',
-  'onboardingCompleted',
-  'createdAt',
-]);
-
-/**
- * Badges and counters come only from the protected users/{uid} document. Firestore rules refuse a
- * public copy that differs from it, so they are never taken from profile state held in the app.
- */
-export const PUBLIC_BADGE_KEYS = [
-  'creatorStatus',
-  'creatorVerified',
-  'vipTier',
-  'vipTierName',
-  'holderLevel',
-  'holderLevelName',
-] as const;
-
-const PUBLIC_COUNTER_KEYS = [
-  'followersCount',
-  'followingCount',
-  'streakDays',
-  'hoursSpoken',
-  'totalActiveTimeMillis',
-] as const;
-
 function buildVerifiedPrestigePatch(protectedUser: Record<string, any>): Record<string, any> {
   const patch: Record<string, any> = {};
   for (const key of [...PUBLIC_BADGE_KEYS, ...PUBLIC_COUNTER_KEYS]) {
@@ -246,42 +196,6 @@ export function getBadgeSignature(protectedUser: Record<string, any> | null | un
   return JSON.stringify(PUBLIC_BADGE_KEYS.map(key => protectedUser?.[key] ?? null));
 }
 
-export function buildPublicProfileSyncPayload(
-  uid: string,
-  profile: Record<string, any>
-): Record<string, any> {
-  const payload: Record<string, any> = {
-    uid,
-    displayName: String(profile.displayName || profile.name || 'Language Learner').trim().slice(0, 120) || 'Language Learner',
-    profileVisibility:
-      profile.profileVisibility === 'partners' || profile.profileVisibility === 'private'
-        ? profile.profileVisibility
-        : 'public',
-  };
-
-  for (const key of PUBLIC_PROFILE_SAFE_KEYS) {
-    if (key === 'uid' || key === 'displayName' || key === 'profileVisibility') continue;
-    const val = profile[key];
-    if (val === undefined) continue;
-    if (key === 'interests' && Array.isArray(val)) {
-      payload[key] = val.filter((item: unknown) => typeof item === 'string' && !isExcludedLegacyCategory(item));
-      continue;
-    }
-    if (key === 'bio' && typeof val === 'string') {
-      payload[key] = val.slice(0, 500);
-      continue;
-    }
-    if ((key === 'photoURL' || key === 'avatar') && typeof val === 'string') {
-      payload[key] = val.slice(0, 2048);
-      continue;
-    }
-    payload[key] = val;
-  }
-
-  return payload;
-}
-
-const BADGE_CHECK_VERSION = 1;
 let markerRefused = false;
 
 export async function syncOwnPublicProfile(

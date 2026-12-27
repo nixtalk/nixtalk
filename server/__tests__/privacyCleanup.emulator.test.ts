@@ -35,7 +35,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('One-time privacy cleanup 
   });
   afterAll(() => app && deleteApp(app));
 
-  const counts = { userEmails: 2, conversationsWithEmails: 1, configEmails: 1, publicProfilesCorrected: 1, blockIndexEntries: 1, skippedBecauseChanged: 0 };
+  const counts = { userEmails: 2, conversationsWithEmails: 1, configEmails: 1, publicProfilesCorrected: 1, publicProfilesCreated: 1, usersWithBadges: 1, usersWithBalanceInUserDocument: 0, blockIndexEntries: 1, skippedBecauseChanged: 0 };
 
   test('a dry run reports the work and changes nothing', async () => {
     const before = await dump();
@@ -58,7 +58,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('One-time privacy cleanup 
     expect(after['economyConfigs/current']).toEqual({ version: 4, updatedByUid: 'adm', creatorPolicy: { creatorSharePct: 50 } });
     expect(after['blockedByIndex/c']).toEqual({ uids: { a: true } });
     expect(await runPrivacyCleanup({ db, apply: true })).toMatchObject({
-      userEmails: 0, conversationsWithEmails: 0, configEmails: 0, publicProfilesCorrected: 0, blockIndexEntries: 0,
+      userEmails: 0, conversationsWithEmails: 0, configEmails: 0, publicProfilesCorrected: 0, publicProfilesCreated: 0, blockIndexEntries: 0,
     });
   });
 
@@ -82,5 +82,40 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('One-time privacy cleanup 
     const report = await runPrivacyCleanup({ db: busyDb, apply: true });
     expect(report).toMatchObject({ conversationsWithEmails: 0, skippedBecauseChanged: 1 });
     expect((await db.doc('conversations/g').get()).data().lastMessage).toBe('newer');
+  });
+
+  test('missing public profiles follow each privacy setting, and existing ones are left alone', async () => {
+    const full = {
+      displayName: 'P', email: 'p@x.test', bio: 'my bio', nativeLanguages: ['Urdu'], countryCode: 'PK', photoURL: null, username: 7,
+      isOnline: true, isLiveStreaming: true, currentStreamRoomId: 'r', diamondsBalance: 50, vipTier: 'gold', followersCount: 2, role: 'admin',
+    };
+    await db.doc('users/open').set({ uid: 'open', ...full });
+    await db.doc('users/mixed').set({ uid: 'mixed', ...full, fieldVisibility: { bio: 'only_me', nativeLanguage: 'followers', country: 'mutual_followers' } });
+    await db.doc('users/partners').set({ uid: 'partners', ...full, profileVisibility: 'partners', showOnlineStatus: false });
+    await db.doc('users/hidden').set({ uid: 'hidden', ...full, profileVisibility: 'private' });
+    await db.doc('users/gone').set({ uid: 'gone', ...full, accountDeleted: true });
+
+    expect(await runPrivacyCleanup({ db })).toMatchObject({ publicProfilesCreated: 4, usersWithBadges: 6, usersWithBalanceInUserDocument: 5 });
+    expect((await db.collection('publicProfiles').get()).size).toBe(2);
+    expect(await runPrivacyCleanup({ db, apply: true, pageSize: 2 })).toMatchObject({ publicProfilesCreated: 4, skippedBecauseChanged: 0 });
+
+    const read = async (path: string) => {
+      const { updatedAt, ...data } = (await db.doc(`publicProfiles/${path}`).get()).data() || {};
+      return data as Record<string, any>;
+    };
+    expect(await read('open')).toEqual({
+      uid: 'open', displayName: 'P', profileVisibility: 'public', bio: 'my bio', nativeLanguages: ['Urdu'], countryCode: 'PK',
+      isOnline: false, isLiveStreaming: false, vipTier: 'gold', followersCount: 2, badgeCheck: 1,
+    });
+    const mixed = await read('mixed');
+    for (const field of ['bio', 'nativeLanguages', 'countryCode', 'email', 'role', 'diamondsBalance']) expect(mixed).not.toHaveProperty(field);
+    expect(await read('mixed/restricted/followers')).toEqual({ nativeLanguages: ['Urdu'] });
+    expect(await read('mixed/restricted/mutual_followers')).toEqual({ countryCode: 'PK' });
+    expect(await read('partners')).toEqual({ uid: 'partners', displayName: 'P', profileVisibility: 'partners', showOnlineStatus: false, vipTier: 'gold', badgeCheck: 1 });
+    expect(await read('partners/restricted/followers')).toMatchObject({ bio: 'my bio', followersCount: 2 });
+    expect(await read('partners/restricted/followers')).not.toHaveProperty('isOnline');
+    for (const uid of ['hidden', 'gone']) expect((await db.doc(`publicProfiles/${uid}`).get()).exists).toBe(false);
+    expect((await db.doc('users/open').get()).data()).toMatchObject({ diamondsBalance: 50, vipTier: 'gold' });
+    expect(await runPrivacyCleanup({ db, apply: true })).toMatchObject({ publicProfilesCreated: 0, publicProfilesCorrected: 0 });
   });
 });

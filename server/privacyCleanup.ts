@@ -1,9 +1,11 @@
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { FIELDS_BY_SETTING, getFieldAudience } from '../src/lib/profileAudience';
+import { BADGE_CHECK_VERSION, buildPublicProfileSyncPayload, PUBLIC_BADGE_KEYS, PUBLIC_COUNTER_KEYS } from '../src/lib/publicProfilePayload';
 
 /**
  * One-time cleanup. It removes stored emails, hidden profile fields and the payment order IDs in received
- * gifts, corrects public badges, and fills blockedByIndex and missing privacy settings. It reports counts only and writes nothing unless `apply` is true.
+ * gifts, corrects public badges, creates missing public profiles, and fills blockedByIndex and missing privacy
+ * settings. It reports counts only and writes nothing unless `apply` is true.
  */
 export interface PrivacyCleanupReport {
   apply: boolean;
@@ -12,29 +14,26 @@ export interface PrivacyCleanupReport {
   conversationsWithEmails: number;
   configEmails: number;
   publicProfilesCorrected: number;
+  publicProfilesCreated: number;
   blockIndexEntries: number;
   privacySettingsFilled: number;
   giftRecordsWithOrderIds: number;
+  /** Never changed here, for the owner to check: older rules let people write these fields on their own document. */
+  usersWithBadges: number;
+  usersWithBalanceInUserDocument: number;
   /** The document changed while the cleanup ran. Running it again picks these up. */
   skippedBecauseChanged: number;
 }
 
-const PRESTIGE_KEYS = [
-  'creatorStatus',
-  'creatorVerified',
-  'vipTier',
-  'vipTierName',
-  'holderLevel',
-  'holderLevelName',
-  'followersCount',
-  'followingCount',
-  'streakDays',
-  'hoursSpoken',
-  'totalActiveTimeMillis',
-] as const;
+const PRESTIGE_KEYS = [...PUBLIC_BADGE_KEYS, ...PUBLIC_COUNTER_KEYS];
 
 const PRIVACY_KEYS = ['messagePrivacy', 'profileVisibility', 'groupDiscovery', 'fieldVisibility', 'sendReadReceipts', 'showOnlineStatus'];
 const GIFT_ORDER_KEYS = ['sourceOrderIds', 'sourceOrderAllocations'];
+
+const BALANCE_KEYS = [
+  'diamondsBalance', 'purchasedDiamondsBalance', 'rewardDiamondsBalance', 'legacyDiamondsBalance', 'spendableDiamondBalance',
+  'lifetimeEligibleSpent',
+];
 
 const FAILED_PRECONDITION = 9;
 const NOT_FOUND = 5;
@@ -56,6 +55,45 @@ async function forEachDoc(
   }
 }
 
+type Copies = { everyone: Record<string, any>; followers: Record<string, any>; mutual_followers: Record<string, any> };
+const TEXT_KEYS = ['username', 'photoURL', 'avatar', 'bio'];
+const LIST_KEYS = ['nativeLanguages', 'learningLanguages', 'interests'];
+
+/** What the app itself would publish for this person, or null when nothing may be public. */
+export function buildMissingPublicProfile(uid: string, user: Record<string, any>): Copies | null {
+  if (user.profileVisibility === 'private' || user.accountDeleted === true || user.deletedAt) return null;
+  const payload: Record<string, any> = buildPublicProfileSyncPayload(uid, user);
+  for (const key of PRESTIGE_KEYS) payload[key] = user[key];
+  // A one-time copy cannot know who is online or live now. The app sets both when the person returns.
+  payload.isOnline = false;
+  payload.isLiveStreaming = false;
+  delete payload.currentStreamRoomId;
+  for (const [key, value] of Object.entries(payload)) {
+    // The rules refuse every later change to a copy that holds a value of the wrong type.
+    const isWrongType =
+      (TEXT_KEYS.includes(key) && typeof value !== 'string') ||
+      (key === 'username' && String(value).length > 60) ||
+      (LIST_KEYS.includes(key) && !Array.isArray(value));
+    if (value === undefined || value === null || isWrongType) delete payload[key];
+  }
+
+  const copies: Copies = { everyone: payload, followers: {}, mutual_followers: {} };
+  for (const [setting, fields] of Object.entries(FIELDS_BY_SETTING)) {
+    const audience = getFieldAudience(user, setting as keyof typeof FIELDS_BY_SETTING);
+    if (audience === 'everyone') continue;
+    for (const field of fields || []) {
+      if (audience !== 'only_me' && field in payload) copies[audience][field] = payload[field];
+      delete payload[field];
+    }
+  }
+  return copies;
+}
+
+function hasBadge(user: Record<string, any>): boolean {
+  return user.creatorVerified === true || Number(user.holderLevel) > 0 ||
+    Boolean(user.vipTier && user.vipTier !== 'none') || Boolean(user.creatorStatus && user.creatorStatus !== 'none');
+}
+
 export async function runPrivacyCleanup(params: {
   db: any;
   apply?: boolean;
@@ -69,9 +107,12 @@ export async function runPrivacyCleanup(params: {
     conversationsWithEmails: 0,
     configEmails: 0,
     publicProfilesCorrected: 0,
+    publicProfilesCreated: 0,
     blockIndexEntries: 0,
     privacySettingsFilled: 0,
     giftRecordsWithOrderIds: 0,
+    usersWithBadges: 0,
+    usersWithBalanceInUserDocument: 0,
     skippedBecauseChanged: 0,
   };
 
@@ -133,6 +174,33 @@ export async function runPrivacyCleanup(params: {
       }
     }
     if (corrections.length > 0 && (await updateFields(doc, corrections))) report.publicProfilesCorrected += 1;
+  });
+
+  await forEachDoc(db.collection('users'), pageSize, async user => {
+    if (hasBadge(user.data())) report.usersWithBadges += 1;
+    if (BALANCE_KEYS.some(key => Number(user.data()[key]) > 0)) report.usersWithBalanceInUserDocument += 1;
+
+    const publicRef = db.doc(`publicProfiles/${user.id}`);
+    if (!buildMissingPublicProfile(user.id, user.data()) || (await publicRef.get()).exists) return;
+    if (apply) {
+      const saved = await db.runTransaction(async (tx: any) => {
+        // Settings may have changed, or the app may have written the copy, since the page was read.
+        const [current, existing] = await tx.getAll(user.ref, publicRef);
+        const copies = current.exists && !existing.exists ? buildMissingPublicProfile(user.id, current.data()) : null;
+        if (!copies) return false;
+        const updatedAt = FieldValue.serverTimestamp();
+        tx.create(publicRef, { ...copies.everyone, badgeCheck: BADGE_CHECK_VERSION, updatedAt });
+        for (const audience of ['followers', 'mutual_followers'] as const) {
+          tx.set(publicRef.collection('restricted').doc(audience), { ...copies[audience], updatedAt });
+        }
+        return true;
+      });
+      if (!saved) {
+        report.skippedBecauseChanged += 1;
+        return;
+      }
+    }
+    report.publicProfilesCreated += 1;
   });
 
   // Every block is users/{blocker}/blocks/{blocked}.
