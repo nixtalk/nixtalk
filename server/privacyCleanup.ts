@@ -15,6 +15,8 @@ export interface PrivacyCleanupReport {
   configEmails: number;
   publicProfilesCorrected: number;
   publicProfilesCreated: number;
+  /** Left over from accounts that are now private or deleted. */
+  publicProfilesRemoved: number;
   blockIndexEntries: number;
   privacySettingsFilled: number;
   giftRecordsWithOrderIds: number;
@@ -59,9 +61,13 @@ type Copies = { everyone: Record<string, any>; followers: Record<string, any>; m
 const TEXT_KEYS = ['username', 'photoURL', 'avatar', 'bio'];
 const LIST_KEYS = ['nativeLanguages', 'learningLanguages', 'interests'];
 
+function hidesPublicProfile(user: Record<string, any>): boolean {
+  return user.profileVisibility === 'private' || user.accountDeleted === true || Boolean(user.deletedAt);
+}
+
 /** What the app itself would publish for this person, or null when nothing may be public. */
 export function buildMissingPublicProfile(uid: string, user: Record<string, any>): Copies | null {
-  if (user.profileVisibility === 'private' || user.accountDeleted === true || user.deletedAt) return null;
+  if (hidesPublicProfile(user)) return null;
   const payload: Record<string, any> = buildPublicProfileSyncPayload(uid, user);
   for (const key of PRESTIGE_KEYS) payload[key] = user[key];
   // A one-time copy cannot know who is online or live now. The app sets both when the person returns.
@@ -108,6 +114,7 @@ export async function runPrivacyCleanup(params: {
     configEmails: 0,
     publicProfilesCorrected: 0,
     publicProfilesCreated: 0,
+    publicProfilesRemoved: 0,
     blockIndexEntries: 0,
     privacySettingsFilled: 0,
     giftRecordsWithOrderIds: 0,
@@ -153,7 +160,25 @@ export async function runPrivacyCleanup(params: {
 
   report.scanned.publicProfiles = await forEachDoc(db.collection('publicProfiles'), pageSize, async doc => {
     const publicData = doc.data();
-    const protectedData = (await db.doc(`users/${doc.id}`).get()).data() || {};
+    const userRef = db.doc(`users/${doc.id}`);
+    const protectedData = (await userRef.get()).data() || {};
+    if (hidesPublicProfile(protectedData)) {
+      if (apply) {
+        const removed = await db.runTransaction(async (tx: any) => {
+          // The person may have made the profile public again in the meantime.
+          if (!hidesPublicProfile((await tx.get(userRef)).data() || {})) return false;
+          for (const audience of ['followers', 'mutual_followers']) tx.delete(doc.ref.collection('restricted').doc(audience));
+          tx.delete(doc.ref);
+          return true;
+        });
+        if (!removed) {
+          report.skippedBecauseChanged += 1;
+          return;
+        }
+      }
+      report.publicProfilesRemoved += 1;
+      return;
+    }
     const corrections = PRESTIGE_KEYS.filter(
       key => key in publicData && publicData[key] !== protectedData[key]
     ).map(
@@ -227,13 +252,20 @@ export async function runPrivacyCleanup(params: {
 
     // Others read the contact settings from here, because the user document is closed to them.
     const settingsRef = user.ref.collection('privacy').doc('settings');
-    const settings = (await settingsRef.get()).data() || {};
-    const missing = Object.fromEntries(
-      PRIVACY_KEYS.filter(key => user.data()[key] != null && settings[key] === undefined).map(key => [key, user.data()[key]])
+    const missingIn = (userData: any, settings: any) => Object.fromEntries(
+      PRIVACY_KEYS.filter(key => userData[key] != null && settings[key] === undefined).map(key => [key, userData[key]])
     );
-    if (Object.keys(missing).length > 0) {
-      if (apply) await settingsRef.set({ uid: user.id, ...missing }, { merge: true });
-      report.privacySettingsFilled += 1;
+    if (Object.keys(missingIn(user.data(), (await settingsRef.get()).data() || {})).length > 0) {
+      const saved = !apply || await db.runTransaction(async (tx: any) => {
+        // Read again, so a setting that the person changes during the run always wins.
+        const [currentUser, current] = await tx.getAll(user.ref, settingsRef);
+        const missing = currentUser.exists ? missingIn(currentUser.data(), current.data() || {}) : {};
+        if (Object.keys(missing).length === 0) return false;
+        tx.set(settingsRef, { uid: user.id, ...missing }, { merge: true });
+        return true;
+      });
+      if (saved) report.privacySettingsFilled += 1;
+      else report.skippedBecauseChanged += 1;
     }
 
     // Refunds read the order IDs from giftTransactions, never from these copies.

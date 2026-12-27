@@ -118,4 +118,36 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('One-time privacy cleanup 
     expect((await db.doc('users/open').get()).data()).toMatchObject({ diamondsBalance: 50, vipTier: 'gold' });
     expect(await runPrivacyCleanup({ db, apply: true })).toMatchObject({ publicProfilesCreated: 0, publicProfilesCorrected: 0 });
   });
+
+  test('leftover public profiles of private and deleted accounts are removed, others stay', async () => {
+    await db.doc('users/a').update({ profileVisibility: 'private' });
+    await db.doc('users/c').update({ accountDeleted: true });
+    await db.doc('publicProfiles/a/restricted/followers').set({ bio: 'old' });
+    await db.doc(`publicProfiles/${oddUid}`).set({ uid: oddUid, bio: 'keep' });
+    expect(await runPrivacyCleanup({ db })).toMatchObject({ publicProfilesRemoved: 2, publicProfilesCreated: 0 });
+    expect((await db.collection('publicProfiles').get()).size).toBe(3);
+    expect(await runPrivacyCleanup({ db, apply: true })).toMatchObject({ publicProfilesRemoved: 2, publicProfilesCreated: 0 });
+    expect((await db.collection('publicProfiles').get()).docs.map((d: any) => d.id)).toEqual([oddUid]);
+    expect((await db.doc('publicProfiles/a/restricted/followers').get()).exists).toBe(false);
+  });
+
+  test('a privacy setting changed during the run is kept', async () => {
+    await db.doc('users/a').update({ messagePrivacy: 'everyone' });
+    // Nothing else is left to do, so the first transaction is the one that saves the settings.
+    await db.doc('blockedByIndex/c').set({ uids: { a: true } });
+    await db.doc(`publicProfiles/${oddUid}`).set({ uid: oddUid });
+    const real = db.runTransaction.bind(db);
+    let changed = false;
+    const busyDb = new Proxy(db, {
+      get: (target, key) => {
+        if (key !== 'runTransaction') return typeof target[key] === 'function' ? target[key].bind(target) : target[key];
+        return async (work: any) => {
+          if (!changed) { changed = true; await db.doc('users/a/privacy/settings').set({ messagePrivacy: 'nobody' }); }
+          return real(work);
+        };
+      },
+    });
+    expect(await runPrivacyCleanup({ db: busyDb, apply: true })).toMatchObject({ privacySettingsFilled: 0, skippedBecauseChanged: 1 });
+    expect((await db.doc('users/a/privacy/settings').get()).data().messagePrivacy).toBe('nobody');
+  });
 });

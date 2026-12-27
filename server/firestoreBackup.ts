@@ -58,17 +58,30 @@ async function forEachDocument(db: any, maxReads: number, visit: (path: string, 
     reads += count;
     if (reads > maxReads) throw new Error(`Stopped after about ${maxReads} reads, to stay inside the free daily quota.`);
   };
+  // One request per document is slow in turn, so up to 40 run together.
+  let free = 40;
+  const waiting: Array<() => void> = [];
+  const listCollections = async (parent: any): Promise<any[]> => {
+    if (free > 0) free -= 1;
+    else await new Promise<void>(resolve => waiting.push(resolve));
+    try {
+      return await parent.listCollections();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else free += 1;
+    }
+  };
   const walk = async (parent: any): Promise<void> => {
     spend(1);
-    const collections = await parent.listCollections();
+    const collections = await listCollections(parent);
     for (const collection of collections.sort((a: any, b: any) => (a.id < b.id ? -1 : 1))) {
       const refs = await collection.listDocuments();
       spend(refs.length * 2);
       for (let i = 0; i < refs.length; i += 100) {
-        for (const snap of await db.getAll(...refs.slice(i, i + 100))) {
-          if (snap.exists) visit(snap.ref.path, snap.data());
-          await walk(snap.ref);
-        }
+        const snaps = await db.getAll(...refs.slice(i, i + 100));
+        for (const snap of snaps) if (snap.exists) visit(snap.ref.path, snap.data());
+        await Promise.all(snaps.map((snap: any) => walk(snap.ref)));
       }
     }
   };
