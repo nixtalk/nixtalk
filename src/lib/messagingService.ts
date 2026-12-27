@@ -23,6 +23,7 @@ import {
 } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from './firebase';
 import { setBlockIndexEntry } from './blockIndex';
+import { readVisibleProfile } from './profileAccess';
 import { removeStoredParticipantEmails, withoutParticipantEmails } from './participantPrivacy';
 import {
   CommunicationPermissionStatus,
@@ -766,8 +767,8 @@ export async function checkMessagingPermission(targetUid: string): Promise<Messa
 
   // Authoritative client Firestore evaluation (subject to Firestore security rules; fails closed in catch)
   try {
-    const [targetDoc, targetPrivacyDoc, senderBlockDoc, targetBlockDoc, relState] = await Promise.all([
-      getDoc(doc(db, 'users', targetUid)),
+    const [targetData, targetPrivacyDoc, senderBlockDoc, targetBlockDoc, relState] = await Promise.all([
+      readVisibleProfile(targetUid),
       getDoc(doc(db, 'users', targetUid, 'privacy', 'settings')).catch(() => null),
       getDoc(doc(db, 'users', targetUid, 'blocks', currentUser.uid)).catch(() => null),
       getDoc(doc(db, 'users', currentUser.uid, 'blocks', targetUid)).catch(() => null),
@@ -797,7 +798,6 @@ export async function checkMessagingPermission(targetUid: string): Promise<Messa
       };
     }
 
-    const targetData = targetDoc.exists() ? targetDoc.data() : null;
     const subPrivacyData =
       targetPrivacyDoc && 'exists' in targetPrivacyDoc && targetPrivacyDoc.exists()
         ? targetPrivacyDoc.data()
@@ -1029,53 +1029,15 @@ export async function createGroupConversation(
   topic?: string,
   retentionMode: 'saved' | 'temporary' = 'saved'
 ): Promise<string> {
-  const conversationId = `group_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const convRef = doc(db, 'conversations', conversationId);
-
-  const participantUids = [currentUser.uid, ...members.map(m => m.uid)];
-  const participantsMap: Record<string, FirestoreParticipant> = {
-    [currentUser.uid]: {
-      displayName: currentUser.displayName,
-      photoURL: currentUser.photoURL || '',
-    },
-  };
-  const unreadMap: Record<string, number> = {
-    [currentUser.uid]: 0,
-  };
-
-  members.forEach(m => {
-    participantsMap[m.uid] = {
-      displayName: m.displayName,
-      photoURL: m.photoURL || '',
-    };
-    unreadMap[m.uid] = 0;
+  const { conversationId } = await createGroupConversationAdvanced({
+    currentUser,
+    name: groupName,
+    topic,
+    members,
+    retentionMode: retentionMode === 'temporary' ? 'temporary_messages' : 'saved',
+    generateInitialInviteLink: false,
   });
-
-  const newGroup: FirestoreConversation = {
-    id: conversationId,
-    isGroup: true,
-    name: groupName.trim(),
-    topic: topic?.trim() || 'Language Practice Group',
-    photoURL: '',
-    participantUids,
-    participants: participantsMap,
-    adminUids: [currentUser.uid],
-    lastMessage: 'Group created',
-    lastMessageSenderId: currentUser.uid,
-    lastMessageSenderName: currentUser.displayName,
-    lastMessageTime: serverTimestamp(),
-    unreadCounts: unreadMap,
-    retentionMode,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  try {
-    await setDoc(convRef, newGroup);
-    return conversationId;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `conversations/${conversationId}`);
-  }
+  return conversationId;
 }
 
 /**
@@ -1238,8 +1200,7 @@ export async function sendTextMessage(
       const parts = conversationId.replace('direct_', '').split('_');
       if (parts.length === 2) {
         const otherUid = parts[0] === currentUser.uid ? parts[1] : parts[0];
-        const otherUserDoc = await getDoc(doc(db, 'users', otherUid)).catch(() => null);
-        const otherData = otherUserDoc && 'exists' in otherUserDoc && otherUserDoc.exists() ? otherUserDoc.data() : {};
+        const otherData = await readVisibleProfile(otherUid).catch(() => null);
 
         await setDoc(convRef, {
           id: conversationId,
@@ -2521,6 +2482,19 @@ export interface CreateAdvancedGroupParams {
   generateInitialInviteLink?: boolean;
 }
 
+/** Whether `uid` lets `actorUid` add them to a group. Firestore rules make the same check. */
+export async function acceptsGroupMembership(actorUid: string, uid: string): Promise<boolean> {
+  const [profile, settingsDoc, blockDoc] = await Promise.all([
+    readVisibleProfile(uid).catch(() => null),
+    getDoc(doc(db, 'users', uid, 'privacy', 'settings')).catch(() => null),
+    getDoc(doc(db, 'users', uid, 'blocks', actorUid)).catch(() => null),
+  ]);
+  const settings = settingsDoc?.exists() ? settingsDoc.data() : {};
+  const messagePrivacy = profile?.messagePrivacy ?? settings.messagePrivacy;
+  const groupDiscovery = profile?.groupDiscovery ?? settings.groupDiscovery;
+  return !blockDoc?.exists() && messagePrivacy !== 'nobody' && groupDiscovery?.allowGroupInvitations !== false;
+}
+
 /**
  * Phase 2 & 3: Creates a privacy-governed group conversation with owner/admin roles,
  * granular permissions, decoupled history/TTL settings, optional initial session, and deduped notifications.
@@ -2548,8 +2522,22 @@ export async function createGroupConversationAdvanced(
   const conversationId = `group_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const convRef = doc(db, 'conversations', conversationId);
 
-  const uniqueMembers = members.filter(m => m.uid && m.uid !== currentUser.uid);
-  const participantUids = [currentUser.uid, ...uniqueMembers.map(m => m.uid)];
+  const uniqueMembers = [
+    ...new Map(members.filter(m => m.uid && m.uid !== currentUser.uid).map(m => [m.uid, m] as const)).values(),
+  ];
+  if (uniqueMembers.length < 2) {
+    throw new Error('Choose at least two members for a group.');
+  }
+  const accepts = await Promise.all(uniqueMembers.map(m => acceptsGroupMembership(currentUser.uid, m.uid)));
+  const refusing = uniqueMembers.filter((_, i) => !accepts[i]).map(m => m.displayName);
+  if (refusing.length > 0) {
+    throw new Error(`These people cannot be added because of their privacy settings: ${refusing.join(', ')}. Remove them and try again.`);
+  }
+
+  // Firestore rules check the consent of each new member, two when the group is created and then one at a time.
+  const firstMembers = uniqueMembers.slice(0, 2);
+  const laterMembers = uniqueMembers.slice(2);
+  const participantUids = [currentUser.uid, ...firstMembers.map(m => m.uid)];
   const participantsMap: Record<string, FirestoreParticipant> = {
     [currentUser.uid]: {
       displayName: currentUser.displayName,
@@ -2559,7 +2547,7 @@ export async function createGroupConversationAdvanced(
   const unreadMap: Record<string, number> = { [currentUser.uid]: 0 };
   const rolesMap: Record<string, GroupRole> = { [currentUser.uid]: 'owner' };
 
-  uniqueMembers.forEach(m => {
+  firstMembers.forEach(m => {
     participantsMap[m.uid] = {
       displayName: m.displayName,
       photoURL: m.photoURL || '',
@@ -2628,6 +2616,15 @@ export async function createGroupConversationAdvanced(
 
   try {
     await setDoc(convRef, newGroup);
+    for (const m of laterMembers) {
+      await updateDoc(convRef, {
+        participantUids: arrayUnion(m.uid),
+        [`participants.${m.uid}`]: { displayName: m.displayName, photoURL: m.photoURL || '' },
+        [`roles.${m.uid}`]: 'member',
+        [`unreadCounts.${m.uid}`]: 0,
+        updatedAt: serverTimestamp(),
+      });
+    }
 
     if (inviteCode) {
       await setDoc(doc(db, 'groupInvites', inviteCode), {

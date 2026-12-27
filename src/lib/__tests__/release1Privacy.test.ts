@@ -78,7 +78,13 @@ describe('Public profile sync', () => {
 
   test('a private profile is still deleted, and a missing user writes nothing', async () => {
     await syncOwnPublicProfile('u1', { displayName: 'Ada', profileVisibility: 'private' });
-    expect(store.writes).toEqual([{ op: 'delete', path: 'publicProfiles/u1', data: null }]);
+    const [first, ...restricted] = store.writes;
+    expect(first).toEqual({ op: 'delete', path: 'publicProfiles/u1', data: null });
+    // The copies for followers are emptied as well.
+    expect(restricted.map((w: any) => [w.path, Object.keys(w.data)])).toEqual([
+      ['publicProfiles/u1/restricted/followers', ['updatedAt']],
+      ['publicProfiles/u1/restricted/mutual_followers', ['updatedAt']],
+    ]);
     store.writes.length = 0;
     await syncOwnPublicProfile('u2', { displayName: 'Bo' });
     expect(store.writes).toEqual([]);

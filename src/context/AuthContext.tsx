@@ -39,7 +39,9 @@ import {
   normalizeFieldVisibility,
   removeStoredAccountEmail,
   syncOwnPublicProfile,
+  mirrorPrivacySettings,
 } from '../lib/userService';
+import { savePresence } from '../lib/profileAccess';
 import { backfillBlockIndex } from '../lib/blockIndex';
 import { mergePublicAndPrivateFinancialData, PRIVATE_FINANCIAL_FIELDS } from '../lib/economyConfig';
 import { clearUserTranslationCache } from '../lib/translationService';
@@ -253,6 +255,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         void syncOwnPublicProfile(firebaseUser.uid, built);
         void removeStoredAccountEmail(firebaseUser.uid, docSnap.data());
         void backfillBlockIndex(firebaseUser.uid);
+        void mirrorPrivacySettings(firebaseUser.uid, docSnap.data());
       } else {
         const defaultCountry = getCountryByCode('PK');
         const initialProfileData = {
@@ -384,15 +387,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           lastActiveAt: firestoreTimestamp(),
         })
       ).catch(() => {});
-      if (
-        latestPublicData?.profileVisibility !== 'private' &&
-        latestPublicData?.accountDeleted !== true
-      ) {
-        void updateDoc(doc(db, 'publicProfiles', uid), {
-          isOnline: online,
-          lastActiveAt: firestoreTimestamp(),
-        }).catch(() => {});
-      }
+      if (latestPublicData) savePresence(uid, latestPublicData, online);
     };
 
     const clearPresenceListeners = () => {
@@ -456,6 +451,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const badges = getBadgeSignature(latestPublicData);
             if (publishedBadges !== null && publishedBadges !== badges && currentProfile) {
               void syncOwnPublicProfile(activeUser.uid, currentProfile);
+            }
+            if (publishedBadges === null) {
+              const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+              void savePresence(activeUser.uid, latestPublicData, visible);
             }
             publishedBadges = badges;
             if (auth.currentUser && typeof latestPublicData.photoURL === 'string' && auth.currentUser.photoURL !== latestPublicData.photoURL) {
@@ -835,15 +834,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             isOnline: false,
             lastActiveAt: firestoreTimestamp(),
           });
-          if (
-            userProfile?.profileVisibility !== 'private' &&
-            (userProfile as any)?.accountDeleted !== true
-          ) {
-            await updateDoc(doc(db, 'publicProfiles', auth.currentUser.uid), {
-              isOnline: false,
-              lastActiveAt: firestoreTimestamp(),
-            }).catch(() => {});
-          }
+          if (userProfile) await savePresence(auth.currentUser.uid, userProfile, false);
         } catch {}
       }
       realtimeWsClient.disconnect();

@@ -61,6 +61,7 @@ describe.skipIf(!emulatorHost)('Release 2 security rules (local emulator)', () =
       await assertSucceeds(updateDoc(invite('alice'), { joinPolicy: 'approval' }));
     });
     test('repeating one ID does not make a two-person group', async () => {
+      await seed(async db => { for (const uid of ['bob', 'carol']) await setDoc(doc(db, 'users', uid), { uid }); });
       const create = (participantUids: string[]) =>
         setDoc(doc(as('alice'), 'conversations/n'), { isGroup: true, participantUids, ownerId: 'alice' });
       await assertFails(create(['alice', 'alice', 'bob']));

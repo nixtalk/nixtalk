@@ -166,6 +166,7 @@ import { initiateCall, FirestoreCall } from '../../lib/callService';
 import { WhatsAppCallModal } from '../calling/WhatsAppCallModal';
 import { followUser, subscribeFollowStatus } from '../../lib/followService';
 import { getUserProfile } from '../../lib/userService';
+import { subscribeVisibleProfile } from '../../lib/profileAccess';
 import {
   useUsersLiveMap,
   resolveLiveAvatarUrl,
@@ -1472,16 +1473,12 @@ export const ChatsScreen: React.FC<ChatsScreenProps> = ({
       },
       () => {}
     );
-    const unsubPartner = onSnapshot(
-      doc(db, 'users', partnerUid),
-      snap => {
-        if (snap.exists()) {
-          setPartnerProfile({ id: snap.id, ...(snap.data() as any) } as UserProfile);
-          setPermissionRefreshKey(k => k + 1);
-        }
-      },
-      () => {}
-    );
+    const unsubPartner = subscribeVisibleProfile(partnerUid, data => {
+      if (data) {
+        setPartnerProfile({ id: partnerUid, ...data } as unknown as UserProfile);
+        setPermissionRefreshKey(k => k + 1);
+      }
+    });
     return () => {
       unsubPerm();
       unsubRel();

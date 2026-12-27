@@ -82,6 +82,44 @@ service cloud.firestore {
         (evaluateTargetCommPolicy(targetUid) || hasActiveConversationPermission(targetUid));
     }
 
+    // A person who takes no private messages, or no group invitations, enters a group only by asking to join.
+    function acceptsGroupMembership(convId, uid) {
+      let user = get(/databases/$(database)/documents/users/$(uid)).data;
+      return (user.get('messagePrivacy', '') != 'nobody' &&
+          user.get(['groupDiscovery', 'allowGroupInvitations'], true) != false) ||
+        exists(/databases/$(database)/documents/conversations/$(convId)/joinRequests/$(uid));
+    }
+
+    // =========================================================
+    // PROFILE PRIVACY
+    // =========================================================
+
+    function follows(followerUid, targetUid) {
+      return exists(/databases/$(database)/documents/users/$(targetUid)/followers/$(followerUid));
+    }
+
+    // Applies the account setting and the setting of one profile section, such as 'followers'.
+    function canSeeProfileSection(ownerUid, section) {
+      let profile = get(/databases/$(database)/documents/users/$(ownerUid)).data;
+      let account = profile.get('profileVisibility', 'public');
+      let level = profile.get(['fieldVisibility', section], 'everyone');
+      return isOwner(ownerUid) || (
+        account != 'private' &&
+        level != 'only_me' &&
+        !exists(/databases/$(database)/documents/users/$(ownerUid)/blocks/$(request.auth.uid)) && (
+          (level == 'everyone' && account != 'partners') ||
+          (follows(request.auth.uid, ownerUid) &&
+           (level != 'mutual_followers' || follows(ownerUid, request.auth.uid)))
+        )
+      );
+    }
+
+    // The name on a message must be the sender's own profile name.
+    function hasOwnSenderName(data) {
+      return !('senderName' in data) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('displayName', '') in ['', data.senderName];
+    }
+
     function isConversationParticipant(convId) {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/conversations/$(convId)) &&
@@ -739,8 +777,9 @@ service cloud.firestore {
           'isLiveStreaming', 'currentStreamRoomId',
           'hoursSpoken', 'streakDays', 'followersCount', 'followingCount', 'totalActiveTimeMillis',
           'creatorStatus', 'creatorVerified', 'vipTier', 'vipTierName', 'holderLevel', 'holderLevelName',
-          'prestigeSettings', 'onboardingCompleted', 'createdAt', 'updatedAt'
+          'prestigeSettings', 'onboardingCompleted', 'createdAt', 'updatedAt', 'badgeCheck'
         ]) &&
+        data.get('badgeCheck', 1) == 1 &&
         data.uid == userId &&
         !('email' in data) &&
         !('role' in data) &&
@@ -795,13 +834,27 @@ service cloud.firestore {
         isValidPublicProfileDoc(incoming(), userId) &&
         hasOnlyVerifiedPrestige(incoming(), existing(), userId);
       allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Fields that their owner shows to a smaller audience.
+      match /restricted/{audience} {
+        allow get: if isOwner(userId) || (isSignedIn() &&
+          audience in ['followers', 'mutual_followers'] &&
+          follows(request.auth.uid, userId) &&
+          (audience == 'followers' || follows(userId, request.auth.uid)) &&
+          !exists(/databases/$(database)/documents/users/$(userId)/blocks/$(request.auth.uid)));
+        allow write: if isOwner(userId) && audience in ['followers', 'mutual_followers'] && (
+          request.resource == null || request.resource.data.keys().hasOnly([
+            'bio', 'nativeLanguages', 'nativeLanguageCode', 'learningLanguages', 'targetLanguageCode', 'proficiencyLevels',
+            'countryCode', 'countryName', 'countryFlag', 'followersCount', 'followingCount', 'isOnline', 'lastActiveAt',
+            'streakDays', 'hoursSpoken', 'totalActiveTimeMillis', 'isLiveStreaming', 'currentStreamRoomId', 'updatedAt'
+          ])
+        );
+      }
     }
 
     match /users/{userId} {
-      // Rules cannot hide one field, so a document that still holds an email is readable by its owner and admins only.
-      allow get: if isOwner(userId) || isAdmin() || (isSignedIn() && (
-        resource == null || resource.data.get('email', '') == ''
-      ));
+      // The full document holds hidden profile fields and, in older accounts, an email. Others read publicProfiles.
+      allow get: if isOwner(userId) || isAdmin();
       allow list: if isAdmin();
 
       allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfileCreate(incoming(), userId);
@@ -873,7 +926,8 @@ service cloud.firestore {
       }
 
       match /followers/{followerId} {
-        allow get, list: if isSignedIn();
+        allow get: if isSignedIn() && (request.auth.uid == followerId || canSeeProfileSection(userId, 'followers'));
+        allow list: if isSignedIn() && canSeeProfileSection(userId, 'followers');
         allow create, update: if isSignedIn() &&
           request.auth.uid == followerId &&
           isValidId(userId) &&
@@ -886,7 +940,8 @@ service cloud.firestore {
       }
 
       match /following/{targetUserId} {
-        allow get, list: if isSignedIn();
+        allow get: if isSignedIn() && (request.auth.uid == targetUserId || canSeeProfileSection(userId, 'following'));
+        allow list: if isSignedIn() && canSeeProfileSection(userId, 'following');
         allow create, update: if isOwner(userId) &&
           isValidId(targetUserId) &&
           userId != targetUserId &&
@@ -1219,8 +1274,12 @@ service cloud.firestore {
           )
         )) &&
         hasNoNewParticipantEmail({}, incoming(), request.auth.uid) && (
-          (incoming().isGroup == true && incoming().participantUids.toSet().size() >= 3 &&
-           !isBlockedByAnyOf(incoming().participantUids.toSet())) ||
+          // A group starts with its creator and two members. Its admins then add the others one at a time.
+          (incoming().isGroup == true &&
+           incoming().participantUids.size() == 3 && incoming().participantUids.toSet().size() == 3 &&
+           !isBlockedByAnyOf(incoming().participantUids.toSet()) &&
+           acceptsGroupMembership(conversationId, incoming().participantUids.removeAll([request.auth.uid])[0]) &&
+           acceptsGroupMembership(conversationId, incoming().participantUids.removeAll([request.auth.uid])[1])) ||
           (incoming().isGroup == false &&
            incoming().participantUids.size() == 2 &&
            hasNoNewParticipantEmail({}, incoming(), incoming().participantUids[0]) &&
@@ -1248,8 +1307,12 @@ service cloud.firestore {
           (existing().isGroup == true &&
            isGroupAdminDoc(existing()) &&
            incoming().participantUids.size() >= 1 &&
-           (incoming().participantUids == existing().participantUids ||
-            !isBlockedByAnyOf(addedParticipants(existing(), incoming())))) ||
+           (existing().participantUids.hasAll(incoming().participantUids) || (
+             incoming().participantUids.size() == existing().participantUids.size() + 1 &&
+             incoming().participantUids.hasAll(existing().participantUids) &&
+             !isBlockedByAnyOf(addedParticipants(existing(), incoming())) &&
+             acceptsGroupMembership(conversationId, incoming().participantUids.removeAll(existing().participantUids)[0])
+           ))) ||
           // Tier 3: Group regular participant messaging, read status, per-user preferences, or leaving
           (existing().isGroup == true &&
            request.auth.uid in existing().participantUids &&
@@ -1278,6 +1341,7 @@ service cloud.firestore {
           isValidId(messageId) &&
           isValidMessageDoc(incoming()) &&
           incoming().senderId == request.auth.uid &&
+          hasOwnSenderName(incoming()) &&
           isUnexpiredMessageDoc(incoming()) && (
             (isSystemRetentionMessage(incoming()) && canWriteSystemRetentionMessage(conversationId)) ||
             (
@@ -1295,7 +1359,7 @@ service cloud.firestore {
           isValidId(messageId) &&
           isUnexpiredMessageDoc(existing()) &&
           isValidMessageDoc(incoming()) &&
-          !incoming().diff(existing()).affectedKeys().hasAny(['expiresAt', 'messageType', 'systemEvent', 'senderId', 'giftPayload']) && (
+          !incoming().diff(existing()).affectedKeys().hasAny(['expiresAt', 'messageType', 'systemEvent', 'senderId', 'senderName', 'giftPayload']) && (
             existing().senderId == request.auth.uid ||
             !incoming().diff(existing()).affectedKeys().hasAny([
               'content', 'attachment', 'isDeleted', 'deletedBy', 'id', 'conversationId', 'clientMessageId',
@@ -1338,11 +1402,9 @@ service cloud.firestore {
     // =========================================================
 
     match /stories/{storyId} {
-      allow get: if isSignedIn() && isValidId(storyId);
-      allow list: if isSignedIn() && (
-        resource.data.authorUid == request.auth.uid ||
-        request.query.limit <= 50
-      );
+      // A story has the audience of its author's account: everyone, followers only, or nobody.
+      allow get: if isSignedIn() && isValidId(storyId) && canSeeProfileSection(existing().authorUid, 'stories');
+      allow list: if isSignedIn() && request.query.limit <= 50 && canSeeProfileSection(resource.data.authorUid, 'stories');
       allow create: if isSignedIn() && isValidId(storyId) && isValidStoryDoc(incoming());
       allow update: if isSignedIn() && isValidId(storyId) && existing().authorUid == request.auth.uid && isValidStoryDoc(incoming());
       allow delete: if isSignedIn() && isValidId(storyId) && existing().authorUid == request.auth.uid;
@@ -1651,6 +1713,7 @@ service cloud.firestore {
           isValidId(messageId) &&
           isValidRoomMessageDoc(incoming(), roomId) &&
           incoming().senderId == request.auth.uid &&
+          hasOwnSenderName(incoming()) &&
           exists(/databases/$(database)/documents/rooms/$(roomId)) &&
           get(/databases/$(database)/documents/rooms/$(roomId)).data.status in ['active', 'empty_grace_period'] &&
           isRoomParticipantDoc(get(/databases/$(database)/documents/rooms/$(roomId)).data);
@@ -1658,7 +1721,7 @@ service cloud.firestore {
           isValidId(messageId) &&
           isValidRoomMessageDoc(incoming(), roomId) &&
           resource.data.senderId == request.auth.uid &&
-          !incoming().diff(existing()).affectedKeys().hasAny(['senderId', 'roomId', 'messageType', 'giftPayload']);
+          !incoming().diff(existing()).affectedKeys().hasAny(['senderId', 'senderName', 'roomId', 'messageType', 'giftPayload']);
         allow delete: if isSignedIn() &&
           isValidId(messageId) &&
           (resource.data.senderId == request.auth.uid || isRoomHostOrCoHost(roomId));
@@ -1749,13 +1812,13 @@ service cloud.firestore {
     }
 
     match /giftTransactions/{giftTxId} {
+      // The record names the payment orders of its sender. The recipient reads their own giftHistory copy.
       allow get: if isSignedIn() && isValidId(giftTxId) && (
-        (resource != null && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid)) ||
+        (resource != null && resource.data.senderUid == request.auth.uid) ||
         isAdmin()
       );
       allow list: if isSignedIn() && (
         resource.data.senderUid == request.auth.uid ||
-        resource.data.recipientUid == request.auth.uid ||
         isAdmin()
       );
       allow create, update, delete: if false;

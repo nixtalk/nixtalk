@@ -19,6 +19,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { UserProfile } from '../types';
 import { setBlockIndexEntry } from './blockIndex';
+import { readVisibleProfile } from './profileAccess';
 
 const followerCountRefreshListeners = new Map<string, Set<() => void>>();
 
@@ -191,8 +192,7 @@ export async function fetchFollowerCountsAggregate(
   } catch (err) {
     console.warn('Aggregate count fallback notice:', err);
     try {
-      const userSnap = await getDoc(doc(db, 'users', userId));
-      const d = userSnap.exists() ? userSnap.data() || {} : {};
+      const d = (await readVisibleProfile(userId)) || {};
       return {
         followersCount: typeof d.followersCount === 'number' ? d.followersCount : 0,
         followingCount: typeof d.followingCount === 'number' ? d.followingCount : 0,
@@ -361,11 +361,9 @@ export async function fetchFollowingList(
       snap.docs.map(async docSnap => {
         const targetUid = docSnap.id;
         const targetData = docSnap.data();
-        const userDocRef = doc(db, 'users', targetUid);
-        const userSnap = await getDoc(userDocRef).catch(() => null);
+        const u = await readVisibleProfile(targetUid).catch(() => null);
 
-        if (userSnap && userSnap.exists()) {
-          const u = userSnap.data();
+        if (u) {
           const name = u.displayName || targetData.targetName || 'Learner';
           const avatar = u.photoURL || targetData.targetAvatar || '';
           const cCode = u.countryCode || 'PK';
@@ -473,13 +471,11 @@ export async function fetchFollowersList(
       snap.docs.map(async docSnap => {
         const followerUid = docSnap.id;
         const followerData = docSnap.data();
-        const userDocRef = doc(db, 'users', followerUid);
-        const userSnap = await getDoc(userDocRef).catch(() => null);
+        const u = await readVisibleProfile(followerUid).catch(() => null);
 
         const isFollowingBack = followingSet.has(followerUid);
 
-        if (userSnap && userSnap.exists()) {
-          const u = userSnap.data();
+        if (u) {
           const name = u.displayName || followerData.followerName || 'Learner';
           const avatar = u.photoURL || followerData.followerAvatar || '';
           const cCode = u.countryCode || 'PK';

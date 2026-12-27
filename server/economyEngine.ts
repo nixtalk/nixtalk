@@ -17,6 +17,7 @@ import {
   findThirtyDayPlanById,
 } from '../src/lib/englishAcademyCurriculum';
 import { EXAM_PREP_TRACKS } from '../src/lib/examPrepCurriculum';
+import { assertPatchKeepsCreatorTerms } from './creatorTermsLock';
 import {
   assertPatchKeepsWithdrawalsLocked,
   assertPayoutDetailsVisible,
@@ -3717,13 +3718,15 @@ export async function sendVirtualGift(params: {
           createdAt: FieldValue.serverTimestamp(),
         });
         tx.set(giftTxRef, baseRecord);
+        // The payment orders behind a gift belong to its sender. Refunds read them from giftTransactions.
+        const { sourceOrderIds: _orderIds, sourceOrderAllocations: _allocations, ...receivedRecord } = baseRecord;
         // H6: Explicit direction on each user's personal giftHistory subcollection
         tx.set(db.doc(`users/${senderUid}/giftHistory/${giftTxId}`), {
           ...baseRecord,
           direction: 'sent',
         });
         tx.set(db.doc(`users/${recipientUid}/giftHistory/${giftTxId}`), {
-          ...baseRecord,
+          ...receivedRecord,
           direction: 'received',
         });
 
@@ -3816,7 +3819,6 @@ export async function sendVirtualGift(params: {
             creatorShareCents: creditedWholeCents,
             creatorShareMicroCents,
             platformShareCents,
-            ...(sourceOrderIds.length > 0 ? { sourceOrderIds, sourceOrderAllocations } : {}),
             availableAtMs,
             status: usePendingSettlement ? 'pending' : 'available',
             configVersion: config.version,
@@ -4518,6 +4520,7 @@ export async function updateEconomyConfiguration(params: {
     ) {
       throw createEconomyError(400, 'Creator revenue valuation and minimums cannot be negative.');
     }
+    assertPatchKeepsCreatorTerms(patch, current);
     if (!Number.isFinite(nextCreatorPolicy.pkrPerUsdRate) || nextCreatorPolicy.pkrPerUsdRate <= 0) {
       throw createEconomyError(400, 'pkrPerUsdRate must be greater than 0.');
     }

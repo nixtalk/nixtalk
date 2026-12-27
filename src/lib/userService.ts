@@ -18,6 +18,7 @@ import {
 } from '../types';
 import { PRIVATE_FINANCIAL_FIELDS } from './economyConfig';
 import { isExcludedLegacyCategory } from '../data/categories';
+import { readVisibleProfile, saveRestrictedProfileFields, splitProfileByAudience } from './profileAccess';
 
 export const DEFAULT_FIELD_VISIBILITY: Required<ProfileFieldVisibilitySettings> = {
   bio: 'everyone',
@@ -280,6 +281,9 @@ export function buildPublicProfileSyncPayload(
   return payload;
 }
 
+const BADGE_CHECK_VERSION = 1;
+let markerRefused = false;
+
 export async function syncOwnPublicProfile(
   uid: string,
   profile: Record<string, any> | null | undefined
@@ -289,24 +293,44 @@ export async function syncOwnPublicProfile(
   const visibility = profile.profileVisibility || 'public';
   if (visibility === 'private' || profile.accountDeleted === true || Boolean(profile.deletedAt)) {
     await deleteDoc(pubRef).catch(() => {});
+    await saveRestrictedProfileFields(uid, { followers: {}, mutual_followers: {} });
     return;
   }
 
   try {
     const protectedSnap = await getDoc(doc(db, 'users', uid));
     if (!protectedSnap.exists()) return;
-    await setDoc(
-      pubRef,
-      {
-        ...buildPublicProfileSyncPayload(uid, profile),
-        ...buildVerifiedPrestigePatch(protectedSnap.data()),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
+    const { everyone, ...restricted } = splitProfileByAudience(
+      { ...buildPublicProfileSyncPayload(uid, profile), ...buildVerifiedPrestigePatch(protectedSnap.data()) },
+      profile
     );
+    const publicCopy = { ...everyone, updatedAt: serverTimestamp() };
+    // Only rules that check badges accept this marker, so a copy that carries it has confirmed badges.
+    const marked = markerRefused
+      ? false
+      : await setDoc(pubRef, { ...publicCopy, badgeCheck: BADGE_CHECK_VERSION }, { merge: true }).then(() => true, () => false);
+    if (!marked) {
+      markerRefused = true;
+      await setDoc(pubRef, publicCopy, { merge: true });
+    }
+    await saveRestrictedProfileFields(uid, restricted);
   } catch (err) {
     console.warn('[UserService]: Public profile sync notice:', err);
   }
+}
+
+const PRIVACY_SETTING_KEYS = [
+  'messagePrivacy', 'profileVisibility', 'groupDiscovery', 'fieldVisibility', 'sendReadReceipts', 'showOnlineStatus',
+] as const;
+
+/** Others learn who may contact a person from users/{uid}/privacy/settings, so it must match the user document. */
+export async function mirrorPrivacySettings(uid: string, storedUser: Record<string, any>): Promise<void> {
+  const settings = Object.fromEntries(
+    PRIVACY_SETTING_KEYS.filter(key => storedUser[key] != null).map(key => [key, storedUser[key]])
+  );
+  if (!uid || Object.keys(settings).length === 0) return;
+  await setDoc(doc(db, 'users', uid, 'privacy', 'settings'), { uid, ...settings, updatedAt: serverTimestamp() }, { merge: true })
+    .catch(() => {});
 }
 
 /** Firebase Auth holds the account email. Older users/{uid} documents also stored it, readable by others. */
@@ -339,14 +363,9 @@ export async function cleanupUserDiscoveryOnAccountDeletion(uid: string): Promis
 
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   if (!uid) return null;
-  const ref = doc(db, 'users', uid);
   try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const { email: _email, ...visible } = snap.data() as Record<string, any>;
-      return { id: snap.id, ...visible } as UserProfile;
-    }
-    return null;
+    const visible = await readVisibleProfile(uid);
+    return visible ? ({ id: uid, ...visible } as unknown as UserProfile) : null;
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `users/${uid}`);
     return null;

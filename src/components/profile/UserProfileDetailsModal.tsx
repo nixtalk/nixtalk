@@ -15,7 +15,8 @@ import {
   Award,
   Gift,
 } from 'lucide-react';
-import { collection, doc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import { subscribeVisibleProfile } from '../../lib/profileAccess';
 import { UserProfile } from '../../types';
 import { Avatar } from '../common/Avatar';
 import { Button } from '../common/Button';
@@ -102,15 +103,9 @@ export const UserProfileDetailsModal: React.FC<UserProfileDetailsModalProps> = (
       setLiveCounts({ followersCount: 0, followingCount: 0 });
       return;
     }
-    const unsubUser = onSnapshot(
-      doc(db, 'users', targetUid),
-      snap => {
-        if (snap.exists()) {
-          setLiveUser({ id: snap.id, ...(snap.data() as any) } as UserProfile);
-        }
-      },
-      () => {}
-    );
+    const unsubUser = subscribeVisibleProfile(targetUid, data => {
+      if (data) setLiveUser({ id: targetUid, ...data } as unknown as UserProfile);
+    });
     const unsubFol1 = isMe
       ? () => {}
       : subscribeFollowStatus(currentUser.uid, targetUid, setIsFollowingTarget);

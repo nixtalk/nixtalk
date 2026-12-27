@@ -147,7 +147,6 @@ export const AdminEconomyPanel: React.FC<AdminEconomyPanelProps> = ({ onConfigUp
     setError(null);
     setNotice(null);
     try {
-      const clampedCreatorPct = Math.max(0, Math.min(80, Math.round(creatorSharePct)));
       const res = await updateAdminEconomyConfig(
         {
           rewards: {
@@ -173,9 +172,6 @@ export const AdminEconomyPanel: React.FC<AdminEconomyPanelProps> = ({ onConfigUp
           },
           creatorPolicy: {
             ...config.creatorPolicy,
-            creatorSharePct: clampedCreatorPct,
-            platformSharePct: 100 - clampedCreatorPct,
-            diamondNetValueUsdCents: Math.max(0.05, Number(diamondNetCents) || 0.5),
             minWithdrawalPkr: Math.max(100, Math.round(minWithdrawPkr)),
             minWithdrawalUsdCents: Math.max(100, Math.round(minWithdrawUsdCents)),
           },
@@ -606,7 +602,8 @@ export const AdminEconomyPanel: React.FC<AdminEconomyPanelProps> = ({ onConfigUp
                 min={0}
                 max={80}
                 value={creatorSharePct}
-                onChange={e => setCreatorSharePct(Number(e.target.value))}
+                readOnly
+                title="Changes only with the owner's separate approval"
                 className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363]"
               />
             </label>
@@ -622,7 +619,8 @@ export const AdminEconomyPanel: React.FC<AdminEconomyPanelProps> = ({ onConfigUp
                 step="0.05"
                 min="0.05"
                 value={diamondNetCents}
-                onChange={e => setDiamondNetCents(Number(e.target.value))}
+                readOnly
+                title="Changes only with the owner's separate approval"
                 className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-[#130F35] border border-slate-200 dark:border-[#2B2363]"
               />
             </label>

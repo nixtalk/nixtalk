@@ -1,8 +1,9 @@
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
+import { FIELDS_BY_SETTING, getFieldAudience } from '../src/lib/profileAudience';
 
 /**
- * One-time cleanup for Release 1. It removes stored emails, corrects public badges and fills
- * blockedByIndex. It reports counts only and writes nothing unless `apply` is true.
+ * One-time cleanup. It removes stored emails, hidden profile fields and the payment order IDs in received
+ * gifts, corrects public badges, and fills blockedByIndex and missing privacy settings. It reports counts only and writes nothing unless `apply` is true.
  */
 export interface PrivacyCleanupReport {
   apply: boolean;
@@ -12,6 +13,8 @@ export interface PrivacyCleanupReport {
   configEmails: number;
   publicProfilesCorrected: number;
   blockIndexEntries: number;
+  privacySettingsFilled: number;
+  giftRecordsWithOrderIds: number;
   /** The document changed while the cleanup ran. Running it again picks these up. */
   skippedBecauseChanged: number;
 }
@@ -29,6 +32,9 @@ const PRESTIGE_KEYS = [
   'hoursSpoken',
   'totalActiveTimeMillis',
 ] as const;
+
+const PRIVACY_KEYS = ['messagePrivacy', 'profileVisibility', 'groupDiscovery', 'fieldVisibility', 'sendReadReceipts', 'showOnlineStatus'];
+const GIFT_ORDER_KEYS = ['sourceOrderIds', 'sourceOrderAllocations'];
 
 const FAILED_PRECONDITION = 9;
 const NOT_FOUND = 5;
@@ -64,6 +70,8 @@ export async function runPrivacyCleanup(params: {
     configEmails: 0,
     publicProfilesCorrected: 0,
     blockIndexEntries: 0,
+    privacySettingsFilled: 0,
+    giftRecordsWithOrderIds: 0,
     skippedBecauseChanged: 0,
   };
 
@@ -114,6 +122,16 @@ export async function runPrivacyCleanup(params: {
           protectedData[key] === undefined ? FieldValue.delete() : protectedData[key],
         ] as [FieldPath, unknown]
     );
+    const audienceOf = { fieldVisibility: protectedData.fieldVisibility, profileVisibility: protectedData.profileVisibility, showOnlineStatus: protectedData.showOnlineStatus };
+    for (const [setting, fields] of Object.entries(FIELDS_BY_SETTING)) {
+      if (getFieldAudience(audienceOf, setting as keyof typeof FIELDS_BY_SETTING) === 'everyone') continue;
+      for (const field of fields || []) {
+        if (!(field in publicData)) continue;
+        const known = corrections.find(([path]) => path.isEqual(new FieldPath(field)));
+        if (known) known[1] = FieldValue.delete();
+        else corrections.push([new FieldPath(field), FieldValue.delete()]);
+      }
+    }
     if (corrections.length > 0 && (await updateFields(doc, corrections))) report.publicProfilesCorrected += 1;
   });
 
@@ -137,6 +155,30 @@ export async function runPrivacyCleanup(params: {
         }
       }
       report.blockIndexEntries += 1;
+    }
+
+    // Others read the contact settings from here, because the user document is closed to them.
+    const settingsRef = user.ref.collection('privacy').doc('settings');
+    const settings = (await settingsRef.get()).data() || {};
+    const missing = Object.fromEntries(
+      PRIVACY_KEYS.filter(key => user.data()[key] != null && settings[key] === undefined).map(key => [key, user.data()[key]])
+    );
+    if (Object.keys(missing).length > 0) {
+      if (apply) await settingsRef.set({ uid: user.id, ...missing }, { merge: true });
+      report.privacySettingsFilled += 1;
+    }
+
+    // Refunds read the order IDs from giftTransactions, never from these copies.
+    for (const [name, isReceived] of [
+      ['giftHistory', (data: any) => data.direction === 'received'],
+      ['creatorEarningsLedger', () => true],
+    ] as Array<[string, (data: any) => boolean]>) {
+      await forEachDoc(user.ref.collection(name), pageSize, async doc => {
+        const fields = GIFT_ORDER_KEYS.filter(key => key in doc.data());
+        if (fields.length === 0 || !isReceived(doc.data())) return;
+        const removals = fields.map(key => [new FieldPath(key), FieldValue.delete()] as [FieldPath, unknown]);
+        if (await updateFields(doc, removals)) report.giftRecordsWithOrderIds += 1;
+      });
     }
   });
 

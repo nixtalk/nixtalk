@@ -284,6 +284,11 @@ function claimsPublicBadge(data: Record<string, any>): boolean {
   );
 }
 
+/** Firestore rules accept this marker only from the version that compares every badge with the protected document. */
+function hasConfirmedBadges(publicData: Record<string, any>): boolean {
+  return publicData.badgeCheck === 1;
+}
+
 /** Keeps only badges that the protected document holds. Without that document no badge is shown. */
 export function withConfirmedBadges(
   publicData: Record<string, any>,
@@ -583,6 +588,12 @@ export function registerDiscoverRoutes(deps: DiscoverRoutesDeps): void {
     return msg.includes('permission denied') || msg.includes('403') || msg.includes('forbidden');
   }
 
+  /** An empty list would look like "you follow nobody", so the server log must say that the read failed. */
+  const emptyAfterLogging = (list: string) => (err: any): Array<{ id: string; data: Record<string, any> }> => {
+    console.warn(`[Discover]: "${list}" could not be read (${err?.statusCode ?? err?.code ?? 'no status'}).`);
+    return [];
+  };
+
   async function loadViewerGraph(viewerUid: string, idToken: string) {
     const [
       viewerSnap,
@@ -591,9 +602,9 @@ export function registerDiscoverRoutes(deps: DiscoverRoutesDeps): void {
       viewerBlockedDocs,
     ] = await Promise.all([
       fetchFirestoreDocWithFallback(`users/${viewerUid}`, idToken).catch(() => ({ exists: false, data: undefined })),
-      fetchCollectionDocsWithFallback(`users/${viewerUid}/following`, idToken, 250).catch(() => []),
-      fetchCollectionDocsWithFallback(`users/${viewerUid}/followers`, idToken, 250).catch(() => []),
-      fetchCollectionDocsWithFallback(`users/${viewerUid}/blocks`, idToken, 250).catch(() => []),
+      fetchCollectionDocsWithFallback(`users/${viewerUid}/following`, idToken, 250).catch(emptyAfterLogging('following')),
+      fetchCollectionDocsWithFallback(`users/${viewerUid}/followers`, idToken, 250).catch(emptyAfterLogging('followers')),
+      fetchCollectionDocsWithFallback(`users/${viewerUid}/blocks`, idToken, 250).catch(emptyAfterLogging('blocks')),
     ]);
 
     return {
@@ -636,6 +647,7 @@ export function registerDiscoverRoutes(deps: DiscoverRoutesDeps): void {
         : fetchCollectionDocsWithFallback('publicProfiles', idToken, Math.min(limitCount, 60))
     ).catch(err => {
       publicErr = err;
+      emptyAfterLogging('publicProfiles')(err);
       return null;
     });
 
@@ -691,11 +703,7 @@ export function registerDiscoverRoutes(deps: DiscoverRoutesDeps): void {
       if (missingUids.length > 0) {
         const fetched = await Promise.all(
           missingUids.map(async uid => {
-            const snap = await fetchFirestoreDocWithFallback(`users/${uid}`, idToken).catch(() => ({
-              exists: false,
-              data: undefined,
-            }));
-            return { uid, data: snap.exists ? snap.data : undefined };
+            return { uid, data: await loadProfile(uid, idToken, graph.followingSet.has(uid)) };
           })
         );
         for (const item of fetched) {
@@ -706,11 +714,22 @@ export function registerDiscoverRoutes(deps: DiscoverRoutesDeps): void {
       }
     }
 
+    // Followers also see the fields that a person keeps out of the public copy.
+    if (usersDocs === null) {
+      await Promise.all(
+        (publicDocs || [])
+          .filter(doc => doc?.id && doc?.data && graph.followingSet.has(doc.id))
+          .map(async doc => {
+            byUid.set(doc.id, { ...byUid.get(doc.id), ...(await loadRestrictedFields(doc.id, idToken, doc.data)) });
+          })
+      );
+    }
+
     // A badge seen only in publicProfiles is confirmed against the protected users/{uid} document.
     const confirmedUids = new Set((usersDocs || []).map(doc => doc.id));
     await Promise.all(
       (publicDocs || [])
-        .filter(doc => doc?.id && doc?.data && !confirmedUids.has(doc.id) && claimsPublicBadge(doc.data))
+        .filter(doc => doc?.id && doc?.data && !confirmedUids.has(doc.id) && claimsPublicBadge(doc.data) && !hasConfirmedBadges(doc.data))
         .map(async doc => {
           const snap = await fetchFirestoreDocWithFallback(`users/${doc.id}`, idToken).catch(() => null);
           byUid.set(doc.id, withConfirmedBadges(byUid.get(doc.id) || doc.data, snap?.exists ? snap.data : null));
@@ -718,6 +737,30 @@ export function registerDiscoverRoutes(deps: DiscoverRoutesDeps): void {
     );
 
     return Array.from(byUid.entries()).map(([id, data]) => ({ id, data }));
+  }
+
+  /** Another person's profile: users/{uid} where the caller may read it, otherwise their public copy. */
+  async function loadProfile(uid: string, idToken: string, isFollowed: boolean): Promise<Record<string, any> | undefined> {
+    const read = (path: string) => fetchFirestoreDocWithFallback(path, idToken).catch(() => null);
+    const user = await read(`users/${uid}`);
+    if (user?.exists && user.data) return user.data;
+    const shared = await read(`publicProfiles/${uid}`);
+    if (!shared?.exists || !shared.data) return undefined;
+    const base = hasConfirmedBadges(shared.data) ? shared.data : withConfirmedBadges(shared.data, null);
+    return isFollowed ? { ...base, ...(await loadRestrictedFields(uid, idToken, shared.data)) } : base;
+  }
+
+  /** Fields that their owner shows to followers only. Firestore rules refuse them to anyone else. */
+  async function loadRestrictedFields(uid: string, idToken: string, base: Record<string, any>): Promise<Record<string, any>> {
+    const levels = Object.values(base.fieldVisibility || {});
+    if (base.profileVisibility !== 'partners' && !levels.some(l => l === 'followers' || l === 'mutual_followers')) return {};
+    const copies = await Promise.all(
+      ['followers', 'mutual_followers'].map(audience =>
+        fetchFirestoreDocWithFallback(`publicProfiles/${uid}/restricted/${audience}`, idToken).catch(() => null)
+      )
+    );
+    const { updatedAt: _updatedAt, ...fields } = Object.assign({}, ...copies.map(c => (c?.exists ? c.data : {})));
+    return fields;
   }
 
   async function isBlockedByCandidate(
@@ -995,7 +1038,7 @@ export function registerDiscoverRoutes(deps: DiscoverRoutesDeps): void {
             allowMemberSuggestions: d.groupDiscovery?.allowMemberSuggestions !== false,
             allowFollowerDiscovery: d.groupDiscovery?.allowFollowerDiscovery !== false,
             allowUsernameDiscovery: d.groupDiscovery?.allowUsernameDiscovery !== false,
-            allowGroupInvitations: d.groupDiscovery?.allowGroupInvitations !== false,
+            allowGroupInvitations: d.groupDiscovery?.allowGroupInvitations !== false && d.messagePrivacy !== 'nobody',
             requireJoinApproval: Boolean(d.groupDiscovery?.requireJoinApproval),
           },
           isFollowing,
@@ -1347,11 +1390,7 @@ export function registerDiscoverRoutes(deps: DiscoverRoutesDeps): void {
       const [profileDocs, reverseBlockChecks, rawRooms] = await Promise.all([
         Promise.all(
           filteredUids.map(async uid => {
-            const snap = await fetchFirestoreDocWithFallback(`users/${uid}`, authUser.token).catch(() => ({
-              exists: false,
-              data: undefined,
-            }));
-            return { uid, data: snap.exists ? snap.data : undefined };
+            return { uid, data: await loadProfile(uid, authUser.token, graph.followingSet.has(uid)) };
           })
         ),
         Promise.all(

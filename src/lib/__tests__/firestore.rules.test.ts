@@ -1587,7 +1587,7 @@ describe.skipIf(!hasEmulator)('Firestore Security Rules — Diamond Economy, Pre
     // /users collection listing denied for regular users, permitted for admin
     await assertFails(alice.firestore().collection('users').get());
     await assertSucceeds(admin.firestore().collection('users').get());
-    await assertSucceeds(alice.firestore().doc('users/bob').get());
+    await assertFails(alice.firestore().doc('users/bob').get());
 
     // Curated chatWallpaperDefault & dim validation on users/{uid} (including auto_context & doodle_*)
     await assertSucceeds(

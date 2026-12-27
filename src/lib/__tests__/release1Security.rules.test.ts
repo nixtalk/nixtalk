@@ -118,13 +118,12 @@ describe.skipIf(!emulatorHost)('Release 1 security rules (local emulator)', () =
   });
 
   describe('M5: emails', () => {
-    test('a document that still holds an email is private to its owner', async () => {
+    test('a user document is private to its owner, with or without an old email', async () => {
       await assertFails(getDoc(doc(as('bob'), 'users/old')));
       await assertSucceeds(getDoc(doc(as('old'), 'users/old')));
-      await assertSucceeds(getDoc(doc(as('bob'), 'users/alice')));
+      await assertFails(getDoc(doc(as('bob'), 'users/alice')));
       await assertSucceeds(updateDoc(doc(as('old'), 'users/old'), { bio: 'still works' }));
       await assertSucceeds(updateDoc(doc(as('old'), 'users/old'), { email: deleteField() }));
-      await assertSucceeds(getDoc(doc(as('bob'), 'users/old')));
     });
 
     test('an email cannot be stored in users', async () => {
@@ -246,9 +245,17 @@ describe.skipIf(!emulatorHost)('Release 1 security rules (local emulator)', () =
       test('works in a group of 100 people', async () => {
         await assertSucceeds(block('bob', 'dave'));
         const many = Array.from({ length: 98 }, (_, i) => `member${i}`);
-        await assertFails(newGroup('dave', [...many, 'bob']));
-        await assertSucceeds(newGroup('dave', [...many, 'alice']));
-        await assertSucceeds(newGroup('alice', [...many, 'bob']));
+        await env.withSecurityRulesDisabled(async ctx => {
+          for (const creator of ['dave', 'alice']) {
+            await setDoc(doc(ctx.firestore(), `conversations/big_${creator}`), {
+              isGroup: true, participantUids: [creator, ...many], ownerId: creator, adminUids: [creator],
+            });
+          }
+        });
+        const add = (creator: string, uid: string) => updateDoc(ref(creator, `big_${creator}`), { participantUids: arrayUnion(uid) });
+        await assertFails(add('dave', 'bob'));
+        await assertSucceeds(add('dave', 'alice'));
+        await assertSucceeds(add('alice', 'bob'));
       });
 
       test('unblocking works, and also before any entry exists', async () => {

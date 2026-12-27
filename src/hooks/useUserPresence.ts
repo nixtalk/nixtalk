@@ -1,9 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import {
-  doc,
-  onSnapshot,
-} from 'firebase/firestore';
+import { subscribeVisibleProfile } from '../lib/profileAccess';
 import { auth, db } from '../lib/firebase';
 
 import {
@@ -75,16 +72,10 @@ export function useUserPresence(uid: string | undefined): { isOnline: boolean; l
       });
     };
 
-    const userRef = doc(db, 'users', uid);
-    const unsubFirestore = onSnapshot(
-      userRef,
-      (snapshot) => {
-        if (!snapshot.exists()) {
-          latestData = null;
-          setPresence({ isOnline: false });
-          return;
-        }
-        latestData = snapshot.data();
+    const unsubFirestore = subscribeVisibleProfile(
+      uid,
+      data => {
+        latestData = data;
         recompute();
       },
       (err) => {
@@ -245,12 +236,11 @@ export function useUsersLiveMap(rawUids: (string | undefined | null)[]): Record<
     // so `/users` collection `list` queries remain restricted on Firestore Security Rules.
     const watchedUids = uids.slice(0, 50);
     const unsubs = watchedUids.map(uid => {
-      const userRef = doc(db, 'users', uid);
-      return onSnapshot(
-        userRef,
-        (snapshot) => {
-          if (snapshot.exists()) {
-            rawRecords[uid] = snapshot.data();
+      return subscribeVisibleProfile(
+        uid,
+        data => {
+          if (data) {
+            rawRecords[uid] = data;
           } else {
             delete rawRecords[uid];
           }

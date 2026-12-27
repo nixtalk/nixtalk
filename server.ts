@@ -639,6 +639,29 @@ export async function createApp(options: ServerAppOptions = {}) {
     throw unavailErr;
   }
 
+  /** Firestore rules apply to this query exactly as in the app. Returns null when it is refused or fails. */
+  async function querySubcollectionRest(
+    colPath: string,
+    idToken: string,
+    limitCount: number
+  ): Promise<Array<{ id: string; data: Record<string, any> }> | null> {
+    const segments = colPath.split('/').map(seg => encodeURIComponent(seg));
+    const parent = segments.slice(0, -1).join('/');
+    const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents/${parent}:runQuery`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: { from: [{ collectionId: colPath.split('/').pop() }], limit: Math.min(Math.max(1, limitCount), 250) },
+      }),
+    }).catch(() => null);
+    const rows: any = res?.ok ? await res.json().catch(() => null) : null;
+    if (!Array.isArray(rows)) return null;
+    return rows
+      .filter(row => row?.document?.name)
+      .map(row => ({ id: String(row.document.name).split('/').pop() || '', data: parseFirestoreRestFields(row.document.fields) }));
+  }
+
   async function fetchCollectionDocsWithFallback(
     colPath: string,
     idToken?: string,
@@ -698,6 +721,11 @@ export async function createApp(options: ServerAppOptions = {}) {
           },
         });
         if (restRes.status === 404) return collected;
+        // Google can refuse the "list" call for a person's own subcollection and still answer the same query.
+        if (restRes.status === 403 && colPath.includes('/') && collected.length === 0) {
+          const queried = await querySubcollectionRest(colPath, idToken, pageSize);
+          if (queried) return queried;
+        }
         if (restRes.status === 403) {
           const deniedErr: any = new Error('Forbidden: Permission denied reading Firestore collection.');
           deniedErr.statusCode = 403;
@@ -7426,7 +7454,11 @@ Rules:
     const pairId = `${sortedPair[0]}_${sortedPair[1]}`;
 
     const [targetDoc, targetPrivacyDoc, pairPermDoc] = await Promise.all([
-      fetchFirestoreDocWithFallback(`users/${targetUid}`, idToken),
+      // Only the owner may read a full user document. The policy is then taken from the privacy settings.
+      fetchFirestoreDocWithFallback(`users/${targetUid}`, idToken).catch(err => {
+        if (err?.statusCode !== 403) throw err;
+        return { exists: false, data: null };
+      }),
       fetchFirestoreDocWithFallback(`users/${targetUid}/privacy/settings`, idToken).catch(() => ({
         exists: false,
         data: null,
@@ -8512,7 +8544,10 @@ Rules:
 
       let tokenCount = 0;
       try {
-        const userSnap = await fetchFirestoreDocWithFallback(`users/${recipientUid}`, authUser.token);
+        const userSnap = await fetchFirestoreDocWithFallback(`users/${recipientUid}`, authUser.token).catch(() => ({
+          exists: false,
+          data: null,
+        }));
         if (userSnap.exists && userSnap.data?.pushNotificationsEnabled === false) {
           return res.json({ success: true, delivered: false, reason: 'Notifications disabled by user preference' });
         }

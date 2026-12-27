@@ -531,6 +531,11 @@ describe('NixTalk Diamond Economy — Full Backend Integration & Security Remedi
     expect(spendRes.status).toBe(200);
     expect(getFinancial('alice_uid')?.purchasedDiamondsBalance).toBe(25);
 
+    // The recipient never sees which payment orders paid for the gift. The refund below still finds them.
+    const paths = Array.from(store.keys()).filter(path => JSON.stringify(store.get(path)).includes('sourceOrderIds'));
+    expect(paths.some(path => path.startsWith('giftTransactions/'))).toBe(true);
+    expect(paths.filter(path => !path.startsWith('giftTransactions/') && !path.startsWith('users/alice_uid/'))).toEqual([]);
+
     // Full reversal of 525-Diamond order floors balance at 0, records 500 refundDebtDiamonds & sets review_required
     const revWebhook = await sendWebhook('stripe', {
       eventId: 'evt_rev_1',
