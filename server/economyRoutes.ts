@@ -271,6 +271,8 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
       const authUser = await requireAuthUser(req, res);
       if (!authUser) return;
 
+      if (!(await enforceRateLimit(`prestige_settings:${authUser.uid}`, 30, 60_000, res, 'Too many badge setting changes.'))) return;
+
       const patch = validateAndParsePrestigePatch(req.body);
       const db = getDb();
       const ownerDocPath = `users/${authUser.uid}`;
@@ -299,15 +301,16 @@ export function registerEconomyRoutes(deps: EconomyRoutesDeps) {
       }
 
       try {
-        const existingSnap = await db.doc(ownerDocPath).get();
-        const existingData = existingSnap?.exists ? existingSnap.data() || {} : {};
-        const nextSettings: PrestigeDisplaySettings = {
-          ...resolvePrestigeSettings(existingData),
-          ...patch,
-        };
-        await db.doc(ownerDocPath).update({
-          prestigeSettings: nextSettings,
-          updatedAt: FieldValue.serverTimestamp(),
+        // Read and write together, so two quick changes cannot overwrite each other.
+        const nextSettings = await db.runTransaction(async (tx: any): Promise<PrestigeDisplaySettings> => {
+          const userRef = db.doc(ownerDocPath);
+          const existingSnap = await tx.get(userRef);
+          const merged = {
+            ...resolvePrestigeSettings(existingSnap?.exists ? existingSnap.data() || {} : {}),
+            ...patch,
+          };
+          tx.update(userRef, { prestigeSettings: merged, updatedAt: FieldValue.serverTimestamp() });
+          return merged;
         });
         return res.json({ success: true, prestigeSettings: nextSettings });
       } catch (adminErr) {

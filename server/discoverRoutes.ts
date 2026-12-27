@@ -273,7 +273,15 @@ const PUBLIC_BADGE_KEYS = [
 ] as const;
 
 function claimsPublicBadge(data: Record<string, any>): boolean {
-  return PUBLIC_BADGE_KEYS.some(key => Boolean(data[key]) && data[key] !== 'none');
+  // Ordinary users carry the default names 'Standard' and 'None', which need no extra read.
+  return (
+    Boolean(data.creatorVerified) ||
+    (Boolean(data.creatorStatus) && data.creatorStatus !== 'none') ||
+    (Boolean(data.vipTier) && data.vipTier !== 'none') ||
+    Boolean(data.holderLevel) ||
+    (Boolean(data.vipTierName) && data.vipTierName !== 'None') ||
+    (Boolean(data.holderLevelName) && data.holderLevelName !== 'Standard')
+  );
 }
 
 /** Keeps only badges that the protected document holds. Without that document no badge is shown. */

@@ -186,6 +186,8 @@ export interface GroupInviteLink {
   maxUses: number | null; // null = unlimited
   usesCount: number;
   revoked: boolean;
+  /** Copy of the group's whoCanJoin. Missing means an admin must approve. */
+  joinPolicy?: GroupPermissions['whoCanJoin'];
 }
 
 export interface GroupJoinRequest {

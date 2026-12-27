@@ -2642,6 +2642,7 @@ export async function createGroupConversationAdvanced(
         usesCount: 0,
         revoked: false,
       });
+      await publishJoinPolicy(inviteCode, mergedPermissions.whoCanJoin);
     }
 
     // Dispatch non-duplicate group_invitation notifications to added members (without leaking private message text)
@@ -2713,6 +2714,12 @@ export async function updateGroupDetailsAndPermissions(
       : null;
 
     await updateDoc(convRef, payload);
+
+    if (updates.permissions) {
+      const group = await getDoc(convRef);
+      const activeCode = (group.data() as FirestoreConversation | undefined)?.activeInviteCode;
+      if (activeCode) await publishJoinPolicy(activeCode, updates.permissions.whoCanJoin);
+    }
 
     const retentionRequested =
       updates.retentionMode !== undefined || updates.retentionMinutes !== undefined;
@@ -2864,6 +2871,16 @@ export async function removeGroupMember(
   }
 }
 
+/**
+ * Copies the group's join setting to its invite, where a joiner can read it. Until that succeeds the invite
+ * has no policy and joining asks an admin, which is always safe.
+ */
+async function publishJoinPolicy(code: string, whoCanJoin: GroupPermissions['whoCanJoin']): Promise<void> {
+  await updateDoc(doc(db, 'groupInvites', code), { joinPolicy: whoCanJoin }).catch(err => {
+    console.warn('[Group Invite]: Join policy could not be published:', err);
+  });
+}
+
 export async function createGroupInviteLink(params: {
   groupId: string;
   groupName: string;
@@ -2895,6 +2912,9 @@ export async function createGroupInviteLink(params: {
       activeInviteCode: code,
       updatedAt: serverTimestamp(),
     });
+    const group = await getDoc(doc(db, 'conversations', params.groupId));
+    const whoCanJoin = (group.data() as FirestoreConversation | undefined)?.permissions?.whoCanJoin;
+    if (whoCanJoin) await publishJoinPolicy(code, whoCanJoin);
     return inviteDoc;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `groupInvites/${code}`);
@@ -2956,55 +2976,45 @@ export async function joinGroupViaInviteCode(
   }
 
   const convRef = doc(db, 'conversations', invite.groupId);
-  const convSnap = await getDoc(convRef);
-  if (!convSnap.exists()) {
-    throw new Error('This group conversation is no longer available.');
+  const groupName = invite.groupName || 'Group';
+  // Only members may read the group, so a refused read means the user has not joined yet.
+  const convSnap = await getDoc(convRef).catch((err: any) => {
+    if (err?.code === 'permission-denied') return null;
+    throw err;
+  });
+  if (convSnap?.exists() && (convSnap.data() as FirestoreConversation).participantUids?.includes(user.uid)) {
+    return { status: 'already_member', conversationId: invite.groupId, groupName };
   }
-  const conv = convSnap.data() as FirestoreConversation;
 
-  if (conv.participantUids?.includes(user.uid)) {
-    return { status: 'already_member', conversationId: invite.groupId, groupName: conv.name };
-  }
-
-  if (conv.permissions?.whoCanJoin === 'invite_only') {
+  if (invite.joinPolicy === 'invite_only') {
     throw new Error('This group is Invitation Only. Ask a group admin to add you directly.');
   }
 
-  const requiresApproval =
-    conv.permissions?.whoCanJoin === 'approval' ||
-    user.groupDiscovery?.requireJoinApproval === true;
-
-  if (requiresApproval) {
-    const reqRef = doc(db, 'conversations', invite.groupId, 'joinRequests', user.uid);
-    await setDoc(reqRef, {
+  // Without a confirmed open policy an admin decides, so no group is ever entered against its setting.
+  if (invite.joinPolicy !== 'open' || user.groupDiscovery?.requireJoinApproval === true) {
+    await setDoc(doc(db, 'conversations', invite.groupId, 'joinRequests', user.uid), {
       id: user.uid,
       groupId: invite.groupId,
       userId: user.uid,
-      userName: user.displayName || 'Learner',
+      userName: (user.displayName || 'Learner').slice(0, 80),
       userAvatar: user.photoURL || '',
       status: 'pending',
       viaCode: code,
       createdAt: serverTimestamp(),
     });
+    await createAppNotification({
+      recipientId: invite.createdBy,
+      senderId: user.uid,
+      senderName: user.displayName,
+      senderAvatar: user.photoURL || '',
+      type: 'group_join_request',
+      title: `Join request for "${groupName}"`,
+      body: `${user.displayName} requested to join via invite code ${code}.`,
+      conversationId: invite.groupId,
+      dedupeKey: `grp_req_${invite.groupId}_${user.uid}`,
+    });
 
-    const admins = conv.adminUids?.length ? conv.adminUids : conv.ownerId ? [conv.ownerId] : [];
-    await Promise.all(
-      admins.map(adminUid =>
-        createAppNotification({
-          recipientId: adminUid,
-          senderId: user.uid,
-          senderName: user.displayName,
-          senderAvatar: user.photoURL || '',
-          type: 'group_join_request',
-          title: `Join request for "${conv.name}"`,
-          body: `${user.displayName} requested to join via invite code ${code}.`,
-          conversationId: invite.groupId,
-          dedupeKey: `grp_req_${invite.groupId}_${user.uid}`,
-        })
-      )
-    );
-
-    return { status: 'pending_approval', conversationId: invite.groupId, groupName: conv.name };
+    return { status: 'pending_approval', conversationId: invite.groupId, groupName };
   }
 
   // Open join with valid link
@@ -3036,24 +3046,19 @@ export async function joinGroupViaInviteCode(
     tx.update(inviteRef, { usesCount: increment(1) });
   });
 
-  const admins = conv.adminUids?.length ? conv.adminUids : conv.ownerId ? [conv.ownerId] : [];
-  await Promise.all(
-    admins.map(adminUid =>
-      createAppNotification({
-        recipientId: adminUid,
-        senderId: user.uid,
-        senderName: user.displayName,
-        senderAvatar: user.photoURL || '',
-        type: 'group_update',
-        title: `${user.displayName} joined "${conv.name}"`,
-        body: `${user.displayName} joined the group using an invitation link.`,
-        conversationId: invite.groupId,
-        dedupeKey: `grp_join_${invite.groupId}_${user.uid}`,
-      })
-    )
-  );
+  await createAppNotification({
+    recipientId: invite.createdBy,
+    senderId: user.uid,
+    senderName: user.displayName,
+    senderAvatar: user.photoURL || '',
+    type: 'group_update',
+    title: `${user.displayName} joined "${groupName}"`,
+    body: `${user.displayName} joined the group using an invitation link.`,
+    conversationId: invite.groupId,
+    dedupeKey: `grp_join_${invite.groupId}_${user.uid}`,
+  });
 
-  return { status: 'joined', conversationId: invite.groupId, groupName: conv.name };
+  return { status: 'joined', conversationId: invite.groupId, groupName };
 }
 
 export function subscribeToGroupJoinRequests(

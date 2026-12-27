@@ -123,12 +123,29 @@ const RAW_PAYOUT_KEYS = [
   'swiftCode',
 ] as const;
 
+/** Hides emails and long numbers that someone typed into a free-text note. The stored note is unchanged. */
+function redactNote(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  return value
+    .replace(/[^\s@]+@[^\s@]+/gu, HIDDEN_PAYOUT_ACCOUNT)
+    // An IBAN, with or without spaces.
+    .replace(/\p{L}{2}\p{N}{2}(?:[\s-]?[\p{L}\p{N}]{2,4}){3,8}/gu, HIDDEN_PAYOUT_ACCOUNT)
+    // Eight digits or more, but not a date such as 2026-12-01.
+    .replace(/\p{N}(?:[\s-]?\p{N}){7,}/gu, match =>
+      /^\d{4}-\d{2}-\d{2}$/.test(match) ? match : HIDDEN_PAYOUT_ACCOUNT
+    );
+}
+
 /** Admin lists keep their review fields, but never carry a full payout account. */
 export function redactPayoutForAdmin(raw: Record<string, any>): Record<string, any> {
   const visible = { ...raw };
   for (const key of RAW_PAYOUT_KEYS) delete visible[key];
   for (const key of ['payoutDestinationMasked', 'payoutAccountSummary']) {
     if (visible[key] !== undefined) visible[key] = maskPayoutAccount(visible[key]);
+  }
+  if (visible.payoutMethod !== undefined) visible.payoutMethod = safePayoutMethod(visible.payoutMethod);
+  for (const key of ['reviewNote', 'adminExceptionReason']) {
+    if (visible[key] !== undefined) visible[key] = redactNote(visible[key]);
   }
   return visible;
 }

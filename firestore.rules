@@ -334,8 +334,9 @@ service cloud.firestore {
       return data.keys().hasAll(['code', 'groupId', 'createdBy', 'usesCount', 'revoked']) &&
         data.keys().hasOnly([
           'code', 'groupId', 'groupName', 'createdBy', 'createdByName',
-          'createdAt', 'expiresAt', 'maxUses', 'usesCount', 'revoked'
+          'createdAt', 'expiresAt', 'maxUses', 'usesCount', 'revoked', 'joinPolicy'
         ]) &&
+        (!('joinPolicy' in data) || data.joinPolicy in ['open', 'approval', 'invite_only']) &&
         data.code == code &&
         isValidId(data.code) && data.code.size() <= 32 &&
         isValidId(data.groupId) &&
@@ -487,6 +488,53 @@ service cloud.firestore {
         (('speakerUids' in roomData) && roomData.speakerUids is list && request.auth.uid in roomData.speakerUids) ||
         (('listenerUids' in roomData) && roomData.listenerUids is list && request.auth.uid in roomData.listenerUids)
       );
+    }
+
+    // Room chat follows the visibility of the room itself. Private calls are for their participants only.
+    function canReadRoomMessages(roomId) {
+      let room = get(/databases/$(database)/documents/rooms/$(roomId)).data;
+      return isSignedIn() && (
+        isRoomParticipantDoc(room) ||
+        isValidRoomRole(room, request.auth.uid) ||
+        isAdmin() ||
+        (!roomId.matches('^call_.*') &&
+         room.get('category', '') != 'Private' &&
+         room.get('purpose', '') != 'Private Call' && (
+           room.get('visibility', 'public') == 'public' ||
+           (room.visibility == 'followers_only' &&
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)/following/$(room.hostUserId)))
+         ))
+      );
+    }
+
+    function isValidRoomInvitationCreate(data, recipientUid) {
+      return data.keys().hasOnly([
+          'senderUid', 'senderName', 'senderAvatar', 'recipientUid', 'roomId', 'roomTitle', 'roomTopic',
+          'role', 'status', 'createdAt', 'expiresAt'
+        ]) &&
+        data.senderUid == request.auth.uid &&
+        data.recipientUid == recipientUid &&
+        isValidId(data.roomId) &&
+        data.status == 'pending' &&
+        data.role in ['speaker', 'listener', 'handshake'] &&
+        data.senderName is string && data.senderName.size() <= 120 &&
+        data.get('senderAvatar', '') is string && data.get('senderAvatar', '').size() <= 2048 &&
+        data.roomTitle is string && data.roomTitle.size() <= 200 &&
+        data.get('roomTopic', '') is string && data.get('roomTopic', '').size() <= 500 &&
+        data.createdAt is number && data.expiresAt is number &&
+        !exists(/databases/$(database)/documents/users/$(recipientUid)/blocks/$(request.auth.uid));
+    }
+
+    function isValidStoryDoc(data) {
+      return data.keys().hasOnly([
+          'authorUid', 'authorName', 'authorAvatar', 'content', 'mediaUrl', 'mediaPublicId', 'mediaResourceType',
+          'mediaType', 'backgroundColor', 'createdAt', 'expiresAt'
+        ]) &&
+        data.authorUid == request.auth.uid &&
+        data.get('authorName', '') is string && data.get('authorName', '').size() <= 120 &&
+        data.get('authorAvatar', '') is string && data.get('authorAvatar', '').size() <= 2048 &&
+        data.get('content', '') is string && data.get('content', '').size() <= 5000 &&
+        data.get('mediaUrl', '') is string && data.get('mediaUrl', '').size() <= 2048;
     }
 
     function isValidVoiceRoomCreate(data, roomId) {
@@ -786,6 +834,14 @@ service cloud.firestore {
         (!('chatWallpaperDefault' in incoming()) || isValidWallpaperToken(incoming().chatWallpaperDefault)) &&
         (!('chatWallpaperDim' in incoming()) || (incoming().chatWallpaperDim is number && incoming().chatWallpaperDim >= 0 && incoming().chatWallpaperDim <= 40)) &&
         (!('email' in incoming().diff(existing()).affectedKeys()) || incoming().get('email', '') == '') &&
+        // Limits apply to a changed field only, so an older long value never blocks other edits.
+        (!('displayName' in incoming().diff(existing()).affectedKeys()) || (incoming().displayName is string && incoming().displayName.size() <= 120)) &&
+        (!('bio' in incoming().diff(existing()).affectedKeys()) || (incoming().bio is string && incoming().bio.size() <= 500)) &&
+        (!('prestigeSettings' in incoming().diff(existing()).affectedKeys()) || (
+          incoming().prestigeSettings.keys().hasOnly([
+            'showHolderBadge', 'showVipBadge', 'showCreatorBadge', 'showVerifiedBadge', 'showPrivateBalanceOnProfile'
+          ]) && incoming().prestigeSettings.values().hasOnly([true, false])
+        )) &&
         // The client counts its own follows one at a time; the server later writes the exact total.
         (!('followingCount' in incoming().diff(existing()).affectedKeys()) || (
           incoming().followingCount is int && incoming().followingCount >= 0 &&
@@ -982,7 +1038,7 @@ service cloud.firestore {
       match /roomInvitations/{invitationId} {
         allow list: if isOwner(userId);
         allow get, update, delete: if isOwner(userId) && isValidId(invitationId);
-        allow create: if isSignedIn() && isValidId(invitationId) && incoming().senderUid == request.auth.uid;
+        allow create: if isSignedIn() && isValidId(invitationId) && isValidRoomInvitationCreate(incoming(), userId);
       }
       match /pushTokens/{tokenId} {
         allow list: if isOwner(userId);
@@ -1124,6 +1180,10 @@ service cloud.firestore {
           (isGroupAdmin(existing().groupId) &&
            incoming().revoked == true &&
            incoming().diff(existing()).affectedKeys().hasOnly(['revoked'])) ||
+          // Action: Admin shows the group's real join setting, because a joiner cannot read the group yet
+          (isGroupAdmin(existing().groupId) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['joinPolicy']) &&
+           incoming().joinPolicy == get(/databases/$(database)/documents/conversations/$(existing().groupId)).data.permissions.whoCanJoin) ||
           // Action: Member joins atomically and increments usage counter
           (existing().revoked == false &&
            (existing().expiresAt == null || existing().expiresAt > request.time.toMillis()) &&
@@ -1159,7 +1219,7 @@ service cloud.firestore {
           )
         )) &&
         hasNoNewParticipantEmail({}, incoming(), request.auth.uid) && (
-          (incoming().isGroup == true && incoming().participantUids.size() >= 3 &&
+          (incoming().isGroup == true && incoming().participantUids.toSet().size() >= 3 &&
            !isBlockedByAnyOf(incoming().participantUids.toSet())) ||
           (incoming().isGroup == false &&
            incoming().participantUids.size() == 2 &&
@@ -1200,7 +1260,8 @@ service cloud.firestore {
            request.auth.uid in incoming().participantUids &&
            incoming().participantUids.size() == existing().participantUids.size() + 1 &&
            isPlainSelfJoin(existing(), incoming()) &&
-           (!('permissions' in existing()) || !('whoCanJoin' in existing().permissions) || existing().permissions.whoCanJoin != 'invite_only') &&
+           // Groups without a setting use the app default, which is approval by an admin.
+           existing().get(['permissions', 'whoCanJoin'], 'approval') == 'open' &&
            ('activeInviteCode' in existing()) && existing().activeInviteCode != null &&
            getAfter(/databases/$(database)/documents/groupInvites/$(existing().activeInviteCode)).data.usesCount ==
              get(/databases/$(database)/documents/groupInvites/$(existing().activeInviteCode)).data.usesCount + 1)
@@ -1236,7 +1297,10 @@ service cloud.firestore {
           isValidMessageDoc(incoming()) &&
           !incoming().diff(existing()).affectedKeys().hasAny(['expiresAt', 'messageType', 'systemEvent', 'senderId', 'giftPayload']) && (
             existing().senderId == request.auth.uid ||
-            !incoming().diff(existing()).affectedKeys().hasAny(['content', 'attachment', 'isDeleted', 'deletedBy'])
+            !incoming().diff(existing()).affectedKeys().hasAny([
+              'content', 'attachment', 'isDeleted', 'deletedBy', 'id', 'conversationId', 'clientMessageId',
+              'senderName', 'senderPhotoURL', 'timestamp', 'replyTo', 'sessionId'
+            ])
           );
         allow delete: if false;
       }
@@ -1279,8 +1343,9 @@ service cloud.firestore {
         resource.data.authorUid == request.auth.uid ||
         request.query.limit <= 50
       );
-      allow create: if isSignedIn() && isValidId(storyId) && incoming().authorUid == request.auth.uid;
-      allow update, delete: if isSignedIn() && isValidId(storyId) && existing().authorUid == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(storyId) && isValidStoryDoc(incoming());
+      allow update: if isSignedIn() && isValidId(storyId) && existing().authorUid == request.auth.uid && isValidStoryDoc(incoming());
+      allow delete: if isSignedIn() && isValidId(storyId) && existing().authorUid == request.auth.uid;
     }
 
     match /courses/{courseId} {
@@ -1395,7 +1460,7 @@ service cloud.firestore {
              'invitedListenerUids', 'mutedSpeakerUids', 'requestToSpeakMap', 'participantsMeta',
              'participantsCount', 'emptySince', 'status', 'lastActivityAt', 'updatedAt'
            ]) &&
-           (!(incoming().status in ['closing', 'closed', 'ended']) || incoming().status == existing().status) &&
+           (!(incoming().status in ['scheduled', 'closing', 'closed', 'ended']) || incoming().status == existing().status) &&
            // Non-host cannot modify protected ownership/role fields or self-promote in participantsMeta
            (!('participantsMeta' in incoming().diff(existing()).affectedKeys()) || (
              (!('hostUserId' in existing()) || !(existing().hostUserId in incoming().participantsMeta) || incoming().participantsMeta[existing().hostUserId].role == 'host') &&
@@ -1580,8 +1645,8 @@ service cloud.firestore {
           (request.auth.uid == userId || isRoomHostOrCoHost(roomId));
       }
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(messageId);
-        allow list: if isSignedIn();
+        allow get: if isValidId(messageId) && canReadRoomMessages(roomId);
+        allow list: if canReadRoomMessages(roomId);
         allow create: if isSignedIn() &&
           isValidId(messageId) &&
           isValidRoomMessageDoc(incoming(), roomId) &&
