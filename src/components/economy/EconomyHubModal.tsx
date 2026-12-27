@@ -141,9 +141,17 @@ export const EconomyHubModal: React.FC<EconomyHubModalProps> = ({
     setNotice(null);
     setError(null);
     setIsReadOnlyFallback(false);
-    setReadOnlyCreatorStudio(null);
     setLastSandboxResult(null);
-    void loadSummary();
+    // Cleared history is loaded again, so a failed read never stays on screen as "Unavailable".
+    const reload = () => {
+      setLedger(null);
+      setCreatorStudio(null);
+      setReadOnlyCreatorStudio(null);
+      void loadSummary();
+    };
+    reload();
+    window.addEventListener('online', reload);
+    return () => window.removeEventListener('online', reload);
   }, [isOpen, initialTab]);
 
   useEffect(() => {

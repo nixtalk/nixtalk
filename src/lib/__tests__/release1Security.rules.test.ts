@@ -160,7 +160,7 @@ describe.skipIf(!emulatorHost)('Release 1 security rules (local emulator)', () =
       isGroup: true, participantUids: ['alice', 'bob', 'carol'], ownerId: 'alice', adminUids: ['alice'],
       roles: { alice: 'owner', bob: 'member', carol: 'member' },
       participants: { alice: { displayName: 'A' }, bob: { displayName: 'B', email: 'bob@x.test' }, carol: { displayName: 'C' } },
-      unreadCounts: { alice: 0, bob: 0, carol: 0 }, permissions: { whoCanJoin: 'everyone' },
+      unreadCounts: { alice: 0, bob: 0, carol: 0 }, permissions: { whoCanJoin: 'open' },
       activeInviteCode: 'CODE1234', ...extra,
     });
     const ref = (uid: string, id = 'g') => doc(as(uid), 'conversations', id);

@@ -1818,18 +1818,20 @@ describe.skipIf(!hasEmulator)('Firestore Security Rules — Diamond Economy, Pre
     await assertFails(alice.firestore().doc('rooms/sched_active').update({ status: 'scheduled', updatedAt: serverTimestamp() }));
     await assertFails(alice.firestore().doc('rooms/sched_grace').update({ status: 'scheduled', updatedAt: serverTimestamp() }));
 
+    // Step 1 already saved validPatch, so these use a new time. Repeating saved values changes nothing protected.
+    const changedPatch = { ...validPatch, scheduledStartTime: '2026-12-31T18:30:00.000Z' };
     // 6. Status cannot change out of scheduled in the same write as a reschedule, and protected fields remain blocked
-    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, status: 'active' }));
-    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, status: 'ended' }));
-    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, hostUserId: 'bob' }));
-    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, id: 'tampered' }));
-    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, visibility: 'private' }));
-    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, category: 'Music' }));
-    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, interestedUids: ['alice'] }));
-    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...validPatch, speakerUids: ['alice'] }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...changedPatch, status: 'active' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...changedPatch, status: 'ended' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...changedPatch, hostUserId: 'bob' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...changedPatch, id: 'tampered' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...changedPatch, visibility: 'private' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...changedPatch, category: 'Music' }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...changedPatch, interestedUids: ['alice'] }));
+    await assertFails(alice.firestore().doc('rooms/sched_open').update({ ...changedPatch, speakerUids: ['alice'] }));
     await assertFails(
       alice.firestore().doc('rooms/sched_open').update({
-        ...validPatch,
+        ...changedPatch,
         participantsMeta: {
           ...baseRoom.participantsMeta,
           bob: { uid: 'bob', displayName: 'Bob', role: 'host', isMuted: false, handRaised: false },

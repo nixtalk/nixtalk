@@ -1991,20 +1991,38 @@ export function subscribeToRoomChatMessages(
   // Fetch the latest window in descending order (single-field auto-index), then reverse for chronological display
   const q = query(messagesCol, orderBy('timestamp', 'desc'), limit(safeLimit));
 
-  return onSnapshot(
-    q,
-    snapshot => {
-      const msgs: RoomMessageItem[] = [];
-      snapshot.forEach(docSnap => {
-        msgs.push({ id: docSnap.id, ...(docSnap.data() as any) });
-      });
-      msgs.reverse();
-      onUpdate(msgs);
-    },
-    err => {
-      console.error(`Error subscribing to room messages (${roomId}):`, err);
-    }
-  );
+  let unsubscribe: Unsubscribe = () => {};
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+
+  // In a private room the chat opens once the join is saved, which can be a moment after this starts.
+  const listen = (retriesLeft: number) => {
+    unsubscribe = onSnapshot(
+      q,
+      snapshot => {
+        const msgs: RoomMessageItem[] = [];
+        snapshot.forEach(docSnap => {
+          msgs.push({ id: docSnap.id, ...(docSnap.data() as any) });
+        });
+        msgs.reverse();
+        onUpdate(msgs);
+      },
+      err => {
+        if (err?.code === 'permission-denied' && retriesLeft > 0 && !stopped) {
+          retryTimer = setTimeout(() => listen(retriesLeft - 1), 1500);
+          return;
+        }
+        console.error(`Error subscribing to room messages (${roomId}):`, err);
+      }
+    );
+  };
+  listen(4);
+
+  return () => {
+    stopped = true;
+    clearTimeout(retryTimer);
+    unsubscribe();
+  };
 }
 
 /**
